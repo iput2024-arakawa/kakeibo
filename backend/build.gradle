@@ -1,0 +1,47 @@
+plugins {
+	id 'java'
+	id 'org.springframework.boot' version '4.2.0'
+	id 'io.spring.dependency-management' version '1.1.7'
+}
+
+group = 'io.github.iput2024arakawa'
+version = '0.0.1-SNAPSHOT'
+
+java {
+	toolchain {
+		languageVersion = JavaLanguageVersion.of(21)
+	}
+}
+
+repositories {
+	mavenCentral()
+}
+
+dependencies {
+	implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+	implementation 'org.springframework.boot:spring-boot-starter-validation'
+	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+	implementation 'org.springframework.boot:spring-boot-starter-flyway'
+	implementation 'org.hibernate.orm:hibernate-community-dialects'
+	implementation 'com.opencsv:opencsv:5.12.0'
+	implementation 'com.google.apis:google-api-services-gmail:v1-rev20261106-2.9.2'
+	runtimeOnly 'org.xerial:sqlite-jdbc'
+
+	testImplementation 'org.springframework.boot:spring-boot-starter-data-jpa-test'
+	testImplementation 'org.springframework.boot:spring-boot-starter-validation-test'
+	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.named('test') {
+	useJUnitPlatform()
+}
+
+tasks.named('bootJar') {
+	archiveFileName = 'kakeibo.jar'
+}
+
+// 開発用の起動では固定トークンを使う(配布時はElectronが毎回ランダムに生成する)
+tasks.named('bootRun') {
+	environment 'KAKEIBO_API_TOKEN', System.getenv('KAKEIBO_API_TOKEN') ?: 'dev-token'
+}

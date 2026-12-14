@@ -1,0 +1,34 @@
+spring:
+  application:
+    name: kakeibo
+  datasource:
+    url: jdbc:sqlite:${kakeibo.data-dir}/kakeibo.db?foreign_keys=true&busy_timeout=5000&journal_mode=WAL
+    driver-class-name: org.sqlite.JDBC
+    hikari:
+      # SQLiteは同時に1つしか書き込めないので、接続を1本にして順番に処理する
+      maximum-pool-size: 1
+  jpa:
+    database-platform: org.hibernate.community.dialect.SQLiteDialect
+    open-in-view: false
+    hibernate:
+      ddl-auto: none
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 6MB
+  mvc:
+    problemdetails:
+      enabled: true
+
+server:
+  address: 127.0.0.1
+  port: ${SERVER_PORT:8080}
+
+kakeibo:
+  data-dir: ${KAKEIBO_DATA_DIR:${user.home}/.kakeibo-dev}
+  api-token: ${KAKEIBO_API_TOKEN:}
+  secret-key: ${KAKEIBO_SECRET_KEY:}
+  watcher:
+    enabled: true
+  email:
+    sync-interval: PT15M

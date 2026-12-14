@@ -1,0 +1,28 @@
+# 家計簿のデータと秘密情報(絶対に上げない)
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+client_secret*.json
+secret.key
+secrets.properties
+
+# 実際の明細CSVやメール(テストデータはコード内の架空のものだけ使う)
+*.csv
+*.CSV
+*.eml
+
+# ビルド成果物と依存関係
+node_modules/
+dist/
+build/
+bin/
+.gradle/
+*.log
+
+# エディタ・OS
+.DS_Store
+.idea/
+.vscode/
+*.iml

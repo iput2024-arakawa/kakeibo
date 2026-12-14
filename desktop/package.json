@@ -1,0 +1,14 @@
+{
+  "name": "kakeibo-desktop",
+  "productName": "kakeibo",
+  "private": true,
+  "version": "0.1.0",
+  "main": "main.js",
+  "scripts": {
+    "build:app": "npm --prefix ../frontend run build && cd ../backend && ./gradlew bootJar",
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^45.6.1"
+  }
+}
