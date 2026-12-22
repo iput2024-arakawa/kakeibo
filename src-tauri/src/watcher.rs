@@ -67,6 +67,15 @@ impl FolderWatcherManager {
         guard.is_some()
     }
 
+    /// 稼働中の監視タスクがあれば停止する(アプリ再起動前など)。
+    pub async fn stop(&self) {
+        let mut guard = self.running.lock().await;
+        if let Some(prev) = guard.take() {
+            let _ = prev.stop_tx.send(());
+            let _ = prev.handle.await;
+        }
+    }
+
     /// 設定内容に合わせて監視タスクを起動・再起動・停止する。
     pub async fn apply_settings(
         &self,

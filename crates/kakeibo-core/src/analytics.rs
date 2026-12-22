@@ -212,16 +212,16 @@ fn format_ym_key(ym: YearMonth) -> String {
 }
 
 #[derive(Debug, Default)]
-struct LoanMonthBucket {
-    total_amount: i64,
-    by_card: HashMap<Option<i64>, (Option<String>, i64, i64)>,
+pub(crate) struct LoanMonthBucket {
+    pub(crate) total_amount: i64,
+    pub(crate) by_card: HashMap<Option<i64>, (Option<String>, i64, i64)>,
 }
 
 /// 指定した年月範囲 `[start_ym, end_ym]`(両端含む)における、
 /// `count_as_expense = 1` の有効なローンの月別返済額を算出する。
 ///
 /// 実際の支払日(`actual_payment_on`)が属する月に加算する。
-async fn compute_loan_repayments_by_month(
+pub(crate) async fn compute_loan_repayments_by_month(
     pool: &SqlitePool,
     start_ym: YearMonth,
     end_ym: YearMonth,

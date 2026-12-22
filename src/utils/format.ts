@@ -257,6 +257,26 @@ export function formatDateTimeJst(raw: string): string {
   return raw;
 }
 
+/** RFC3339 形式の日時文字列を `YYYY/MM/DD HH:MM:SS` 形式で整形する。 */
+export function formatDateTimeJstSeconds(raw: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(raw);
+  if (match) {
+    return `${match[1]}/${match[2]}/${match[3]} ${match[4]}:${match[5]}:${match[6]}`;
+  }
+  return formatDateTimeJst(raw);
+}
+
+/** バイト数を読みやすいファイルサイズ表記(`B` / `KB` / `MB`)に整形する。 */
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 /** 割合(%)を小数第1位まで整形する(例: `24.5%`)。 */
 export function formatPercent(value: number): string {
   return `${value.toFixed(1)}%`;

@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "家計簿アプリの最小権限",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open"]
+  "permissions": ["core:default", "dialog:allow-open", "dialog:allow-save"]
 }

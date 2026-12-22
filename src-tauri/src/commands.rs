@@ -15,6 +15,12 @@ use kakeibo_core::analytics::{
     SmallExpenseCategoryItem, SmallExpenseSettings, SmallExpenseSummary,
     SmallExpenseTargetCategory,
 };
+use kakeibo_core::annual::{
+    self, AnnualCategoryItem, AnnualMedicalSummary, AnnualRecurringEstimate, AnnualSummary,
+};
+use kakeibo_core::backup::{
+    self, BackupEntry, BackupSettings, CreateBackupResult, PrepareRestoreResult, RestoreOutcome,
+};
 use kakeibo_core::bank_import::{
     self, BankAccount, BankCsvFoundBy, BankCsvPreview, BankImportResult, PendingBankCsvImport,
     PendingDeposit, ResolveDepositAsIncomeInput, MAX_BANK_CSV_BYTES,
@@ -40,6 +46,7 @@ use kakeibo_core::expense::{
     self, CreateManualExpenseInput, Expense, MonthlyExpenses, PaymentMethod, ReviewReason,
     TransactionSource, TransactionStatus, UpdateManualExpenseInput,
 };
+use kakeibo_core::export::{self, ExportKind};
 use kakeibo_core::forecast::{
     self, BalanceForecast, BalanceReliability, BalanceShortage, ForecastEvent, ForecastEventKind,
 };
@@ -59,7 +66,9 @@ use kakeibo_core::recurring::{
     self, RecurringKind, RecurringMark, RecurringMarkStatus, RecurringPayment, RecurringSummary,
     UpsertRecurringMarkInput,
 };
-use kakeibo_core::time::{format_date, format_datetime, parse_date_input, resolve_as_of_date};
+use kakeibo_core::time::{
+    format_date, format_datetime, now_jst, parse_date_input, resolve_as_of_date,
+};
 use kakeibo_core::watch;
 use kakeibo_core::withdrawal_check::{self, WithdrawalCheckItem, WithdrawalCheckStatus};
 use serde::{Deserialize, Serialize};
@@ -3443,4 +3452,432 @@ pub async fn upsert_recurring_mark(
     .await
     .map_err(|err| err.user_message())?;
     Ok(RecurringMarkDto::from(saved))
+}
+
+// =========================================================================
+// 機能9: バックアップ・CSVの書き出し・年間まとめ
+// =========================================================================
+
+/// バックアップ一覧の 1 件 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupEntryDto {
+    pub file_name: String,
+    pub created_at: String,
+    pub size_bytes: u64,
+}
+
+impl From<BackupEntry> for BackupEntryDto {
+    fn from(value: BackupEntry) -> Self {
+        Self {
+            file_name: value.file_name,
+            created_at: format_datetime(value.created_at),
+            size_bytes: value.size_bytes,
+        }
+    }
+}
+
+/// バックアップ追加保存先設定 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupSettingsDto {
+    pub extra_enabled: bool,
+    pub extra_dir: Option<String>,
+}
+
+impl From<BackupSettings> for BackupSettingsDto {
+    fn from(value: BackupSettings) -> Self {
+        Self {
+            extra_enabled: value.extra_enabled,
+            extra_dir: value.extra_dir,
+        }
+    }
+}
+
+/// バックアップ画面向けの現在状態 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupOverviewDto {
+    pub backups: Vec<BackupEntryDto>,
+    pub settings: BackupSettingsDto,
+    pub backups_dir: String,
+    pub has_pending_restore: bool,
+}
+
+/// 手動バックアップ実行結果 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateBackupResultDto {
+    pub entry: BackupEntryDto,
+    pub pruned_count: usize,
+    pub copied_to_extra: bool,
+    pub extra_copy_error: Option<String>,
+}
+
+impl From<CreateBackupResult> for CreateBackupResultDto {
+    fn from(value: CreateBackupResult) -> Self {
+        Self {
+            entry: BackupEntryDto::from(value.entry),
+            pruned_count: value.pruned_count,
+            copied_to_extra: value.copied_to_extra,
+            extra_copy_error: value.extra_copy_error,
+        }
+    }
+}
+
+/// 復元予約結果 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareRestoreResultDto {
+    pub safety_backup: BackupEntryDto,
+    pub source_schema_version: i64,
+    pub message: String,
+}
+
+/// 起動時復元の結果 DTO(一度だけ取得できる)。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupRestoreOutcomeDto {
+    pub status: &'static str,
+    pub reason: Option<String>,
+}
+
+impl From<PrepareRestoreResult> for PrepareRestoreResultDto {
+    fn from(value: PrepareRestoreResult) -> Self {
+        Self {
+            safety_backup: BackupEntryDto::from(value.safety_backup),
+            source_schema_version: value.source_schema_version,
+            message: "アプリを再起動すると復元されます。".to_string(),
+        }
+    }
+}
+
+/// CSV 書き出しコマンドの引数。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportCsvArgs {
+    pub kind: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub destination_path: String,
+}
+
+/// CSV 書き出し結果 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportCsvResultDto {
+    pub row_count: usize,
+    pub file_name: String,
+}
+
+/// 年間のカテゴリ別支出項目 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnualCategoryItemDto {
+    pub category_id: Option<i64>,
+    pub category_name: String,
+    pub category_color: String,
+    pub amount: i64,
+    pub confirmed_amount: i64,
+    pub provisional_amount: i64,
+    pub loan_amount: i64,
+    pub share: f64,
+}
+
+impl From<AnnualCategoryItem> for AnnualCategoryItemDto {
+    fn from(value: AnnualCategoryItem) -> Self {
+        Self {
+            category_id: value.category_id,
+            category_name: value.category_name,
+            category_color: value.category_color,
+            amount: value.amount,
+            confirmed_amount: value.confirmed_amount,
+            provisional_amount: value.provisional_amount,
+            loan_amount: value.loan_amount,
+            share: value.share,
+        }
+    }
+}
+
+/// 年間の医療費集計 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnualMedicalSummaryDto {
+    pub category_id: Option<i64>,
+    pub total_amount: i64,
+    pub confirmed_amount: i64,
+    pub provisional_amount: i64,
+    pub item_count: i64,
+    pub needs_review_amount: i64,
+    pub needs_review_count: i64,
+}
+
+impl From<AnnualMedicalSummary> for AnnualMedicalSummaryDto {
+    fn from(value: AnnualMedicalSummary) -> Self {
+        Self {
+            category_id: value.category_id,
+            total_amount: value.total_amount,
+            confirmed_amount: value.confirmed_amount,
+            provisional_amount: value.provisional_amount,
+            item_count: value.item_count,
+            needs_review_amount: value.needs_review_amount,
+            needs_review_count: value.needs_review_count,
+        }
+    }
+}
+
+/// 固定費の年間見込み DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnualRecurringEstimateDto {
+    pub as_of: String,
+    pub monthly_total: i64,
+    pub annual_total: i64,
+    pub cancel_planned_annual_total: i64,
+    pub active_count: usize,
+    pub cancel_planned_count: usize,
+}
+
+impl From<AnnualRecurringEstimate> for AnnualRecurringEstimateDto {
+    fn from(value: AnnualRecurringEstimate) -> Self {
+        Self {
+            as_of: format_date(value.as_of),
+            monthly_total: value.monthly_total,
+            annual_total: value.annual_total,
+            cancel_planned_annual_total: value.cancel_planned_annual_total,
+            active_count: value.active_count,
+            cancel_planned_count: value.cancel_planned_count,
+        }
+    }
+}
+
+/// 年間まとめ全体 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnualSummaryDto {
+    pub year: i32,
+    pub months: Vec<MonthlyTrendPointDto>,
+    pub total_confirmed_income: i64,
+    pub total_planned_income: i64,
+    pub total_income: i64,
+    pub total_confirmed_expense: i64,
+    pub total_provisional_expense: i64,
+    pub total_loan_repayment: i64,
+    pub total_expense: i64,
+    pub total_needs_review_expense: i64,
+    pub total_needs_review_count: i64,
+    pub total_balance: i64,
+    pub categories: Vec<AnnualCategoryItemDto>,
+    pub medical: AnnualMedicalSummaryDto,
+    pub recurring_estimate: AnnualRecurringEstimateDto,
+}
+
+impl From<AnnualSummary> for AnnualSummaryDto {
+    fn from(value: AnnualSummary) -> Self {
+        Self {
+            year: value.year,
+            months: value
+                .months
+                .into_iter()
+                .map(MonthlyTrendPointDto::from)
+                .collect(),
+            total_confirmed_income: value.total_confirmed_income,
+            total_planned_income: value.total_planned_income,
+            total_income: value.total_income,
+            total_confirmed_expense: value.total_confirmed_expense,
+            total_provisional_expense: value.total_provisional_expense,
+            total_loan_repayment: value.total_loan_repayment,
+            total_expense: value.total_expense,
+            total_needs_review_expense: value.total_needs_review_expense,
+            total_needs_review_count: value.total_needs_review_count,
+            total_balance: value.total_balance,
+            categories: value
+                .categories
+                .into_iter()
+                .map(AnnualCategoryItemDto::from)
+                .collect(),
+            medical: AnnualMedicalSummaryDto::from(value.medical),
+            recurring_estimate: AnnualRecurringEstimateDto::from(value.recurring_estimate),
+        }
+    }
+}
+
+/// バックアップ一覧・追加保存先設定・復元予約状態を取得する。
+#[tauri::command]
+pub async fn get_backup_overview(state: State<'_, AppState>) -> Result<BackupOverviewDto, String> {
+    let backups_dir = backup::backups_dir_for(&state.data_dir);
+    let backups = backup::list_backups(&backups_dir).map_err(|err| err.user_message())?;
+    let settings = backup::get_backup_settings(&state.pool)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(BackupOverviewDto {
+        backups: backups.into_iter().map(BackupEntryDto::from).collect(),
+        settings: BackupSettingsDto::from(settings),
+        backups_dir: backups_dir.to_string_lossy().to_string(),
+        has_pending_restore: backup::has_pending_restore(&state.data_dir),
+    })
+}
+
+/// 今すぐバックアップを作成する。
+#[tauri::command]
+pub async fn create_backup_now(
+    state: State<'_, AppState>,
+) -> Result<CreateBackupResultDto, String> {
+    let backups_dir = backup::backups_dir_for(&state.data_dir);
+    let settings = backup::get_backup_settings(&state.pool)
+        .await
+        .map_err(|err| err.user_message())?;
+    let extra_dir = if settings.extra_enabled {
+        settings.extra_dir.as_deref().map(Path::new)
+    } else {
+        None
+    };
+
+    let result = backup::create_backup(&state.pool, &backups_dir, now_jst(), extra_dir)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(CreateBackupResultDto::from(result))
+}
+
+/// バックアップの追加保存先設定を保存する。
+#[tauri::command]
+pub async fn update_backup_settings(
+    state: State<'_, AppState>,
+    extra_enabled: bool,
+    extra_dir: Option<String>,
+) -> Result<BackupSettingsDto, String> {
+    let backups_dir = backup::backups_dir_for(&state.data_dir);
+    let saved = backup::save_backup_settings(&state.pool, &backups_dir, extra_enabled, extra_dir)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(BackupSettingsDto::from(saved))
+}
+
+/// バックアップ一覧から選んだファイルで復元を予約する。
+#[tauri::command]
+pub async fn prepare_restore_from_backup(
+    state: State<'_, AppState>,
+    file_name: String,
+) -> Result<PrepareRestoreResultDto, String> {
+    let prepared = backup::prepare_restore_from_backup_name(
+        &state.pool,
+        &state.data_dir,
+        &file_name,
+        now_jst(),
+    )
+    .await
+    .map_err(|err| err.user_message())?;
+    Ok(PrepareRestoreResultDto::from(prepared))
+}
+
+/// ダイアログで選んだ任意のファイルから復元を予約する。
+#[tauri::command]
+pub async fn prepare_restore_from_file(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<PrepareRestoreResultDto, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("復元するファイルを選んでください。".to_string());
+    }
+    let prepared =
+        backup::prepare_restore(&state.pool, &state.data_dir, Path::new(trimmed), now_jst())
+            .await
+            .map_err(|err| err.user_message())?;
+    Ok(PrepareRestoreResultDto::from(prepared))
+}
+
+/// 復元予約ファイルを適用するため、Rust 側からアプリを再起動する。
+///
+/// 画面側には `process` プラグインの権限を与えず、復元予約があるときのみ再起動を許可する。
+#[tauri::command]
+pub async fn relaunch_for_restore(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if !backup::has_pending_restore(&state.data_dir) {
+        return Err(
+            "復元待ちのファイルが見つかりません。先に復元するバックアップを選んでください。"
+                .to_string(),
+        );
+    }
+    state.watcher.stop().await;
+    state.pool.close().await;
+    app.request_restart();
+    Ok(())
+}
+
+/// 起動時の復元処理の結果を一度だけ取り出して返す。
+///
+/// 予約ファイルが無かった通常起動時や、すでに取得済みの場合は `None` を返す。
+#[tauri::command]
+pub async fn take_startup_restore_outcome(
+    state: State<'_, AppState>,
+) -> Result<Option<StartupRestoreOutcomeDto>, String> {
+    let mut guard = state.startup_restore_outcome.lock().await;
+    let outcome = guard.take();
+    Ok(match outcome {
+        Some(RestoreOutcome::Restored) => Some(StartupRestoreOutcomeDto {
+            status: "RESTORED",
+            reason: None,
+        }),
+        Some(RestoreOutcome::Failed { reason }) => Some(StartupRestoreOutcomeDto {
+            status: "FAILED",
+            reason: Some(reason),
+        }),
+        Some(RestoreOutcome::None) | None => None,
+    })
+}
+
+/// 指定した期間・種類のデータを UTF-8(BOM つき) CSV として選択先パスに書き出す。
+#[tauri::command]
+pub async fn export_csv_to_file(
+    state: State<'_, AppState>,
+    input: ExportCsvArgs,
+) -> Result<ExportCsvResultDto, String> {
+    let kind = ExportKind::parse_input(&input.kind).map_err(|err| err.user_message())?;
+    let start_date = parse_date_input(&input.start_date).map_err(|err| err.user_message())?;
+    let end_date = parse_date_input(&input.end_date).map_err(|err| err.user_message())?;
+
+    let dest_trimmed = input.destination_path.trim();
+    if dest_trimmed.is_empty() {
+        return Err("保存先のファイルを選んでください。".to_string());
+    }
+    let dest_path = Path::new(dest_trimmed);
+    if dest_path.is_dir() {
+        return Err("保存先にはファイル名を指定してください。".to_string());
+    }
+
+    let output = export::export_csv(&state.pool, kind, start_date, end_date)
+        .await
+        .map_err(|err| err.user_message())?;
+
+    std::fs::write(dest_path, &output.bytes).map_err(|_| {
+        "CSV ファイルの保存に失敗しました。保存先の権限などを確認してください。".to_string()
+    })?;
+
+    let file_name = dest_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("export.csv")
+        .to_string();
+
+    Ok(ExportCsvResultDto {
+        row_count: output.row_count,
+        file_name,
+    })
+}
+
+/// 指定した年の年間まとめを取得する。
+#[tauri::command]
+pub async fn get_annual_summary(
+    state: State<'_, AppState>,
+    year: i32,
+    as_of: Option<String>,
+) -> Result<AnnualSummaryDto, String> {
+    let base_date = resolve_as_of_date(as_of.as_deref()).map_err(|err| err.user_message())?;
+    let summary = annual::get_annual_summary(&state.pool, year, base_date)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(AnnualSummaryDto::from(summary))
 }

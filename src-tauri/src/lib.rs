@@ -7,10 +7,14 @@ mod gmail;
 mod notifications;
 mod watcher;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use sqlx::SqlitePool;
 use tauri::Manager;
+use tokio::sync::Mutex;
+
+use kakeibo_core::backup::RestoreOutcome;
 
 use crate::gmail::{spawn_periodic_email_sync, GmailManager};
 use crate::notifications::spawn_periodic_alert_evaluation;
@@ -18,9 +22,11 @@ use crate::watcher::FolderWatcherManager;
 
 /// アプリ全体で共有する状態。
 pub struct AppState {
+    pub data_dir: PathBuf,
     pub pool: SqlitePool,
     pub watcher: FolderWatcherManager,
     pub gmail: Arc<GmailManager>,
+    pub startup_restore_outcome: Mutex<Option<RestoreOutcome>>,
 }
 
 /// Tauri アプリケーションを初期化して起動する。
@@ -29,11 +35,31 @@ pub fn run() -> Result<(), tauri::Error> {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
-            let db_path = data_dir.join("kakeibo.db");
+
+            // 復元予約ファイル(kakeibo.db.restore)があれば、DB プールを開く前に置き換える
+            // 検証や置き換えに失敗しても起動を止めず、結果を State に保持して画面で一度だけ通知する
+            let startup_restore_outcome = tauri::async_runtime::block_on(
+                kakeibo_core::backup::apply_pending_restore(&data_dir),
+            );
+            let initial_restore_notice = match startup_restore_outcome {
+                RestoreOutcome::None => None,
+                other => Some(other),
+            };
+
+            let db_path = kakeibo_core::backup::db_path_for(&data_dir);
             let pool = tauri::async_runtime::block_on(kakeibo_core::db::open_database(&db_path))
                 .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?;
+
+            // 起動時の自動バックアップ(最後のバックアップから 24 時間以上経っていれば実行)
+            let backups_dir = kakeibo_core::backup::backups_dir_for(&data_dir);
+            let _ = tauri::async_runtime::block_on(kakeibo_core::backup::auto_backup_if_needed(
+                &pool,
+                &backups_dir,
+                kakeibo_core::time::now_jst(),
+            ));
 
             let watcher = FolderWatcherManager::new();
             // 設定でフォルダ監視がオンになっていれば起動する(既定はオフ)
@@ -56,9 +82,11 @@ pub fn run() -> Result<(), tauri::Error> {
             spawn_periodic_alert_evaluation(app.handle().clone(), pool.clone());
 
             app.manage(AppState {
+                data_dir,
                 pool,
                 watcher,
                 gmail,
+                startup_restore_outcome: Mutex::new(initial_restore_notice),
             });
             Ok(())
         })
@@ -156,6 +184,15 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::change_expense_category,
             commands::get_recurring_summary,
             commands::upsert_recurring_mark,
+            commands::get_backup_overview,
+            commands::create_backup_now,
+            commands::update_backup_settings,
+            commands::prepare_restore_from_backup,
+            commands::prepare_restore_from_file,
+            commands::relaunch_for_restore,
+            commands::take_startup_restore_outcome,
+            commands::export_csv_to_file,
+            commands::get_annual_summary,
         ])
         .run(tauri::generate_context!())
 }

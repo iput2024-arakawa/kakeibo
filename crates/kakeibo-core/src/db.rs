@@ -8,6 +8,11 @@ use sqlx::SqlitePool;
 
 use crate::error::Result;
 
+/// 現在のアプリが組み込んでいる最新のスキーマバージョン(マイグレーション番号)。
+///
+/// 新しいマイグレーションを追加したときはこの値も更新する(テストで一致を検証)。
+pub const CURRENT_SCHEMA_VERSION: i64 = 8;
+
 /// 指定されたファイルパスの SQLite データベースを開き、初期設定とマイグレーションを行う。
 ///
 /// - 親ディレクトリが存在しない場合は作成する
@@ -100,7 +105,7 @@ mod tests {
         let version = schema_version(&pool)
             .await
             .expect("スキーマバージョンを取得できること");
-        assert_eq!(version, 8);
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
 
         let missing = get_setting(&pool, "theme")
             .await
@@ -159,6 +164,6 @@ mod tests {
         let version = schema_version(&pool)
             .await
             .expect("スキーマバージョンを取得できること");
-        assert_eq!(version, 8);
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
     }
 }

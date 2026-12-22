@@ -5,10 +5,12 @@ import {
   countPendingDeposits,
   countUnreadAlerts,
   getAppInfo,
+  takeStartupRestoreOutcome,
   type AlertsUpdatedPayload,
   type AppInfo,
   type CsvDetectedPayload,
   type EmailSyncedPayload,
+  type StartupRestoreOutcome,
 } from "./api";
 import { AlertsPage } from "./pages/AlertsPage";
 import { AnalyticsPage } from "./pages/AnalyticsPage";
@@ -58,6 +60,17 @@ type AppInfoState =
   | { status: "ready"; data: AppInfo }
   | { status: "error"; message: string };
 
+// StrictMode の二重実行でも一度限りの起動時復元結果を取りこぼさないよう Promise を共有する
+let startupRestoreOutcomePromise: Promise<StartupRestoreOutcome | null> | null =
+  null;
+
+function fetchStartupRestoreOutcomeOnce(): Promise<StartupRestoreOutcome | null> {
+  if (!startupRestoreOutcomePromise) {
+    startupRestoreOutcomePromise = takeStartupRestoreOutcome();
+  }
+  return startupRestoreOutcomePromise;
+}
+
 export function App() {
   const [activePage, setActivePage] = useState<PageId>("home");
   const [appInfoState, setAppInfoState] = useState<AppInfoState>({
@@ -68,6 +81,8 @@ export function App() {
   const [unreadAlertCount, setUnreadAlertCount] = useState<number>(0);
   const [detectedCsvBanner, setDetectedCsvBanner] =
     useState<CsvDetectedPayload | null>(null);
+  const [startupRestoreOutcome, setStartupRestoreOutcome] =
+    useState<StartupRestoreOutcome | null>(null);
   const [csvDetectedSeq, setCsvDetectedSeq] = useState<number>(0);
   const [emailSyncedSeq, setEmailSyncedSeq] = useState<number>(0);
   const [alertsUpdatedSeq, setAlertsUpdatedSeq] = useState<number>(0);
@@ -152,6 +167,16 @@ export function App() {
       })
       .catch(() => {
         // 初期取得失敗時は 0 のままにする
+      });
+
+    fetchStartupRestoreOutcomeOnce()
+      .then((outcome) => {
+        if (!cancelled && outcome) {
+          setStartupRestoreOutcome(outcome);
+        }
+      })
+      .catch(() => {
+        // 起動時復元結果の取得失敗時は非表示のままにする
       });
 
     return () => {
@@ -381,6 +406,8 @@ export function App() {
           <HomePage
             appInfoState={appInfoState}
             alertsUpdatedSeq={alertsUpdatedSeq}
+            startupRestoreOutcome={startupRestoreOutcome}
+            onDismissStartupRestoreOutcome={() => setStartupRestoreOutcome(null)}
             onNavigateTransactions={() => handleSelectPage("transactions")}
             onNavigateIncomes={() => handleSelectPage("incomes")}
             onNavigateCards={() => handleSelectPage("cards")}
@@ -438,11 +465,16 @@ export function App() {
             emailSyncedSeq={emailSyncedSeq}
             onOpenCategoryTransactions={handleOpenCategoryTransactions}
             onNavigateReview={() => handleSelectPage("review")}
+            onNavigateRecurring={() => handleSelectPage("recurring")}
             onNavigateSettings={() => handleSelectPage("settings")}
           />
         )}
         {activePage === "settings" && (
-          <SettingsPage emailSyncedSeq={emailSyncedSeq} />
+          <SettingsPage
+            emailSyncedSeq={emailSyncedSeq}
+            startupRestoreOutcome={startupRestoreOutcome}
+            onDismissStartupRestoreOutcome={() => setStartupRestoreOutcome(null)}
+          />
         )}
       </main>
     </div>

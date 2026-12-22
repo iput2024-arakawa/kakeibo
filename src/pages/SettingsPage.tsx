@@ -31,13 +31,16 @@ import {
   type FailedEmailMessage,
   type GmailConnectionState,
   type GmailStatus,
+  type StartupRestoreOutcome,
   type WatchSettings,
 } from "../api";
+import { BackupSection } from "../components/BackupSection";
 import {
   CATEGORY_COLOR_PRESETS,
   ColorDot,
   ColorPickerField,
 } from "../components/ColorDot";
+import { CsvExportSection } from "../components/CsvExportSection";
 import { ShopCategoryRulesSection } from "../components/ShopCategoryRulesSection";
 import {
   formatCardIssuer,
@@ -48,6 +51,8 @@ import {
 
 interface SettingsPageProps {
   emailSyncedSeq: number;
+  startupRestoreOutcome: StartupRestoreOutcome | null;
+  onDismissStartupRestoreOutcome: () => void;
 }
 
 function gmailStateLabel(state: GmailConnectionState): string {
@@ -77,7 +82,11 @@ const KIND_TABS: readonly { kind: CategoryKind; label: string }[] = [
   { kind: "INCOME", label: "収入カテゴリ" },
 ];
 
-export function SettingsPage({ emailSyncedSeq }: SettingsPageProps) {
+export function SettingsPage({
+  emailSyncedSeq,
+  startupRestoreOutcome,
+  onDismissStartupRestoreOutcome,
+}: SettingsPageProps) {
   const [activeKind, setActiveKind] = useState<CategoryKind>("EXPENSE");
   const [categories, setCategories] = useState<Category[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -1608,6 +1617,13 @@ export function SettingsPage({ emailSyncedSeq }: SettingsPageProps) {
       <ShopCategoryRulesSection
         expenseCategories={expenseCategoriesForSmall}
       />
+
+      <BackupSection
+        startupRestoreOutcome={startupRestoreOutcome}
+        onDismissStartupRestoreOutcome={onDismissStartupRestoreOutcome}
+      />
+
+      <CsvExportSection />
 
       <section className="panel" aria-label="カテゴリ管理">
         <div className="panel-header-row">

@@ -16,6 +16,7 @@ import {
   type CategoryBreakdown,
   type MonthlyBudgetProgress,
   type MonthlyIncomeSummary,
+  type StartupRestoreOutcome,
   type UpcomingPayment,
 } from "../api";
 import {
@@ -84,6 +85,8 @@ type ForecastState =
 interface HomePageProps {
   appInfoState: AppInfoState;
   alertsUpdatedSeq: number;
+  startupRestoreOutcome: StartupRestoreOutcome | null;
+  onDismissStartupRestoreOutcome: () => void;
   onNavigateTransactions: () => void;
   onNavigateIncomes: () => void;
   onNavigateCards: () => void;
@@ -99,6 +102,8 @@ const HOME_FORECAST_DAYS = 60;
 export function HomePage({
   appInfoState,
   alertsUpdatedSeq,
+  startupRestoreOutcome,
+  onDismissStartupRestoreOutcome,
   onNavigateTransactions,
   onNavigateIncomes,
   onNavigateCards,
@@ -385,6 +390,47 @@ export function HomePage({
 
   return (
     <div className="page-stack">
+      {startupRestoreOutcome && (
+        <div
+          className={
+            startupRestoreOutcome.status === "FAILED"
+              ? "backup-restore-result-banner is-failed"
+              : "backup-restore-result-banner is-restored"
+          }
+          role={startupRestoreOutcome.status === "FAILED" ? "alert" : "status"}
+        >
+          <div className="backup-restore-result-text">
+            <strong>
+              {startupRestoreOutcome.status === "FAILED"
+                ? "復元できませんでした。今のデータのまま起動しました"
+                : "復元しました"}
+            </strong>
+            {startupRestoreOutcome.status === "FAILED" &&
+              startupRestoreOutcome.reason && (
+                <span>理由: {startupRestoreOutcome.reason}</span>
+              )}
+          </div>
+          <div className="row-actions">
+            {startupRestoreOutcome.status === "FAILED" && (
+              <button
+                type="button"
+                className="button button-small button-secondary"
+                onClick={onNavigateSettings}
+              >
+                設定で確認する
+              </button>
+            )}
+            <button
+              type="button"
+              className="button button-small button-ghost"
+              onClick={onDismissStartupRestoreOutcome}
+            >
+              閉じる
+            </button>
+          </div>
+        </div>
+      )}
+
       {criticalUnreadAlerts.length > 0 && (
         <div className="home-critical-banner" role="alert">
           <div className="home-critical-banner-main">

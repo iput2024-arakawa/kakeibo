@@ -778,3 +778,127 @@ export function HorizontalSingleBarChart({
     </div>
   );
 }
+
+/** 棒の上端または下端のみ 4px 角丸にする SVG パス(正の収支は上端、負の収支は下端を丸める)。 */
+function buildSignedVerticalBarPath(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  isNegative: boolean,
+): string {
+  const absH = Math.abs(height);
+  if (width <= 0 || absH <= 0) {
+    return "";
+  }
+  const top = height >= 0 ? y : y + height;
+  const r = Math.min(4, width / 2, absH);
+  if (r <= 0) {
+    return `M${x},${top} h${width} v${absH} h${-width} Z`;
+  }
+  if (!isNegative) {
+    return [
+      `M${x},${top + absH}`,
+      `V${top + r}`,
+      `A${r},${r} 0 0 1 ${x + r},${top}`,
+      `H${x + width - r}`,
+      `A${r},${r} 0 0 1 ${x + width},${top + r}`,
+      `V${top + absH}`,
+      "Z",
+    ].join(" ");
+  }
+  return [
+    `M${x},${top}`,
+    `H${x + width}`,
+    `V${top + absH - r}`,
+    `A${r},${r} 0 0 1 ${x + width - r},${top + absH}`,
+    `H${x + r}`,
+    `A${r},${r} 0 0 1 ${x},${top + absH - r}`,
+    "Z",
+  ].join(" ");
+}
+
+interface AnnualBalanceBarDatum extends MonthlyTrendPoint {
+  label: string;
+}
+
+interface SignedBarShapeProps {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  fill?: string;
+  payload?: AnnualBalanceBarDatum;
+}
+
+function AnnualBalanceBarShape(props: SignedBarShapeProps) {
+  const { x = 0, y = 0, width = 0, height = 0, fill = "none", payload } = props;
+  if (width <= 0 || height === 0) {
+    return null;
+  }
+  const isNegative = (payload?.balance ?? 0) < 0 || height < 0;
+  const d = buildSignedVerticalBarPath(x, y, width, height, isNegative);
+  return <path d={d} fill={fill} />;
+}
+
+interface AnnualMonthlyBalanceBarChartProps {
+  months: MonthlyTrendPoint[];
+}
+
+/** 年間まとめの 12 か月ごとの収支棒グラフ(単色 `--series-single`、0 の線つき、端 4px 角丸)。 */
+export function AnnualMonthlyBalanceBarChart({
+  months,
+}: AnnualMonthlyBalanceBarChartProps) {
+  const data: AnnualBalanceBarDatum[] = months.map((point) => ({
+    ...point,
+    label: `${point.month}月`,
+  }));
+
+  return (
+    <div className="chart-canvas">
+      <ResponsiveContainer width="100%" height={240}>
+        <BarChart
+          data={data}
+          barGap={2}
+          margin={{ top: 12, right: 16, bottom: 4, left: 4 }}
+        >
+          <CartesianGrid
+            stroke="var(--chart-grid)"
+            vertical={false}
+            strokeDasharray="2 2"
+          />
+          <XAxis
+            dataKey="label"
+            tickLine={false}
+            axisLine={{ stroke: "var(--chart-axis)" }}
+            tick={{ fill: "var(--text-secondary)", fontSize: 12 }}
+          />
+          <YAxis
+            tickLine={false}
+            axisLine={false}
+            width={68}
+            tickFormatter={(value: number) => formatAxisYen(value)}
+            tick={{ fill: "var(--text-secondary)", fontSize: 12 }}
+          />
+          <ReferenceLine
+            y={0}
+            stroke="var(--chart-zero-line)"
+            strokeWidth={1}
+            strokeDasharray="4 3"
+          />
+          <Tooltip
+            cursor={{ fill: "var(--chart-hover-band)" }}
+            content={<MonthlyBalanceTooltip />}
+          />
+          <Bar
+            dataKey="balance"
+            barSize={18}
+            fill="var(--series-single)"
+            shape={AnnualBalanceBarShape}
+            isAnimationActive={false}
+          />
+        </BarChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}

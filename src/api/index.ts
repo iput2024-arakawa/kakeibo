@@ -26,6 +26,7 @@ export {
   type WithdrawalCheckStatus,
 } from "./alerts";
 export {
+  getAnnualSummary,
   getCategoryBreakdown,
   getMonthlyBalanceSummary,
   getMonthlyTrend,
@@ -33,6 +34,10 @@ export {
   getSmallExpenseSettings,
   getSmallExpenseSummary,
   updateSmallExpenseSettings,
+  type AnnualCategoryItem,
+  type AnnualMedicalSummary,
+  type AnnualRecurringEstimate,
+  type AnnualSummary,
   type CategoryBreakdown,
   type CategoryBreakdownItem,
   type MonthlyBalancePeriod,
@@ -46,6 +51,28 @@ export {
   type SmallExpenseTargetCategory,
 } from "./analytics";
 export { getAppInfo, type AppInfo } from "./app";
+export {
+  createBackupNow,
+  getBackupOverview,
+  prepareRestoreFromBackup,
+  prepareRestoreFromFile,
+  relaunchForRestore,
+  takeStartupRestoreOutcome,
+  updateBackupSettings,
+  type BackupEntry,
+  type BackupOverview,
+  type BackupSettings,
+  type CreateBackupResult,
+  type PrepareRestoreResult,
+  type StartupRestoreOutcome,
+  type StartupRestoreStatus,
+} from "./backup";
+export {
+  exportCsvToFile,
+  type ExportCsvInput,
+  type ExportCsvResult,
+  type ExportKind,
+} from "./export";
 export {
   createBudget,
   deleteBudget,

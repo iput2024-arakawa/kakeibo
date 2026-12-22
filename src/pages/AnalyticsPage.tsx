@@ -20,6 +20,7 @@ import {
   MonthlyIncomeExpenseChart,
   type SingleBarDatum,
 } from "../components/AnalyticsCharts";
+import { AnnualSummaryTab } from "../components/AnnualSummaryTab";
 import { ColorDot } from "../components/ColorDot";
 import {
   currentYearMonth,
@@ -38,9 +39,11 @@ interface AnalyticsPageProps {
   emailSyncedSeq: number;
   onOpenCategoryTransactions: (yearMonth: YearMonth, categoryId: number) => void;
   onNavigateReview: () => void;
+  onNavigateRecurring: () => void;
   onNavigateSettings: () => void;
 }
 
+type AnalyticsTab = "monthly" | "annual";
 type TrendSpan = 6 | 12;
 type MomSortMode = "amount_desc" | "rate_desc" | "rate_asc";
 
@@ -91,8 +94,10 @@ export function AnalyticsPage({
   emailSyncedSeq,
   onOpenCategoryTransactions,
   onNavigateReview,
+  onNavigateRecurring,
   onNavigateSettings,
 }: AnalyticsPageProps) {
+  const [activeTab, setActiveTab] = useState<AnalyticsTab>("monthly");
   const [yearMonth, setYearMonth] = useState<YearMonth>(currentYearMonth);
   const [trendSpan, setTrendSpan] = useState<TrendSpan>(6);
 
@@ -275,6 +280,41 @@ export function AnalyticsPage({
 
   return (
     <div className="page-stack">
+      {/* タブ切り替え: 月次分析 / 年間まとめ */}
+      <div className="analytics-mode-tabs" role="tablist" aria-label="分析の表示切り替え">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "monthly"}
+          className={
+            activeTab === "monthly" ? "tab-button is-active" : "tab-button"
+          }
+          onClick={() => setActiveTab("monthly")}
+        >
+          月次分析
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "annual"}
+          className={
+            activeTab === "annual" ? "tab-button is-active" : "tab-button"
+          }
+          onClick={() => setActiveTab("annual")}
+        >
+          年間まとめ
+        </button>
+      </div>
+
+      {activeTab === "annual" ? (
+        <AnnualSummaryTab
+          csvDetectedSeq={csvDetectedSeq}
+          emailSyncedSeq={emailSyncedSeq}
+          onNavigateReview={onNavigateReview}
+          onNavigateRecurring={onNavigateRecurring}
+        />
+      ) : (
+        <>
       {/* 期間の切り替え: 月選択と 6か月/12か月 を1行にまとめる */}
       <section className="panel analytics-period-bar" aria-label="期間の切り替え">
         <div className="month-switcher">
@@ -879,6 +919,8 @@ export function AnalyticsPage({
             )}
           </>
         )
+      )}
+        </>
       )}
     </div>
   );

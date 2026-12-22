@@ -193,3 +193,66 @@ export async function updateSmallExpenseSettings(
     categoryIds,
   });
 }
+
+/** 年間のカテゴリ別支出項目。 */
+export interface AnnualCategoryItem {
+  categoryId: number | null;
+  categoryName: string;
+  categoryColor: string;
+  amount: number;
+  confirmedAmount: number;
+  provisionalAmount: number;
+  loanAmount: number;
+  share: number;
+}
+
+/** 年間の医療費集計。 */
+export interface AnnualMedicalSummary {
+  categoryId: number | null;
+  totalAmount: number;
+  confirmedAmount: number;
+  provisionalAmount: number;
+  itemCount: number;
+  needsReviewAmount: number;
+  needsReviewCount: number;
+}
+
+/** 固定費の年間見込み。 */
+export interface AnnualRecurringEstimate {
+  asOf: string;
+  monthlyTotal: number;
+  annualTotal: number;
+  cancelPlannedAnnualTotal: number;
+  activeCount: number;
+  cancelPlannedCount: number;
+}
+
+/** 年間まとめ全体。 */
+export interface AnnualSummary {
+  year: number;
+  months: MonthlyTrendPoint[];
+  totalConfirmedIncome: number;
+  totalPlannedIncome: number;
+  totalIncome: number;
+  totalConfirmedExpense: number;
+  totalProvisionalExpense: number;
+  totalLoanRepayment: number;
+  totalExpense: number;
+  totalNeedsReviewExpense: number;
+  totalNeedsReviewCount: number;
+  totalBalance: number;
+  categories: AnnualCategoryItem[];
+  medical: AnnualMedicalSummary;
+  recurringEstimate: AnnualRecurringEstimate;
+}
+
+/** 指定した年の年間まとめを取得する。 */
+export async function getAnnualSummary(
+  year: number,
+  asOf?: string,
+): Promise<AnnualSummary> {
+  return invoke<AnnualSummary>("get_annual_summary", {
+    year,
+    asOf: asOf ?? null,
+  });
+}
