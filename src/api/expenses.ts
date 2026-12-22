@@ -24,6 +24,8 @@ export interface Expense {
   categoryName: string;
   categoryColor: string;
   paymentMethod: PaymentMethod;
+  cardId: number | null;
+  cardName: string | null;
   source: TransactionSource;
   status: TransactionStatus;
   memo: string | null;
@@ -46,6 +48,8 @@ export interface CreateManualExpenseInput {
   amount: number;
   shopName: string;
   categoryId: number;
+  paymentMethod: PaymentMethod;
+  cardId: number | null;
   memo: string | null;
 }
 
@@ -56,6 +60,8 @@ export interface UpdateManualExpenseInput {
   amount: number;
   shopName: string;
   categoryId: number;
+  paymentMethod: PaymentMethod;
+  cardId: number | null;
   memo: string | null;
 }
 

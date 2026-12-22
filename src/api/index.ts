@@ -1,5 +1,28 @@
 export { getAppInfo, type AppInfo } from "./app";
 export {
+  createCard,
+  getCardMonthlyBilling,
+  getCardRemainingPayment,
+  listCardPresets,
+  listCards,
+  listCardSummaries,
+  listUpcomingPayments,
+  setCardActive,
+  updateCard,
+  type BillingCycle,
+  type Card,
+  type CardIssuer,
+  type CardKind,
+  type CardMonthlyBilling,
+  type CardPreset,
+  type CardRemainingPayment,
+  type CardSummary,
+  type CreateCardInput,
+  type UpcomingPayment,
+  type UpcomingPaymentKind,
+  type UpdateCardInput,
+} from "./cards";
+export {
   createCategory,
   listCategories,
   reorderCategories,
@@ -24,3 +47,14 @@ export {
   type TransactionStatus,
   type UpdateManualExpenseInput,
 } from "./expenses";
+export {
+  createLoan,
+  listLoans,
+  setLoanActive,
+  updateLoan,
+  type CreateLoanInput,
+  type Loan,
+  type LoanKind,
+  type LoanWithProgress,
+  type UpdateLoanInput,
+} from "./loans";

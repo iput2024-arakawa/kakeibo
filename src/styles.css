@@ -8,16 +8,20 @@
   --bg-hover: #e2dfd7;
   --bg-active: #dceae4;
   --bg-danger-subtle: #fdf2f2;
+  --bg-warning-subtle: #fdf7e7;
+  --bg-info-subtle: #eef5f2;
 
   --text-primary: #1f2421;
   --text-secondary: #5a635e;
   --text-accent: #24594a;
   --text-error: #a63232;
+  --text-warning: #8f5b10;
   --text-on-accent: #ffffff;
 
   --border-subtle: #dcd9d0;
   --border-strong: #c5c1b6;
   --border-danger: #d9a0a0;
+  --border-warning: #e0c385;
 
   --accent: #2e6b5a;
   --accent-hover: #25584a;
@@ -40,16 +44,20 @@
     --bg-hover: #282f2c;
     --bg-active: #203730;
     --bg-danger-subtle: #2e1d1d;
+    --bg-warning-subtle: #2e2616;
+    --bg-info-subtle: #1b2c27;
 
     --text-primary: #ecefed;
     --text-secondary: #a1aba6;
     --text-accent: #7cc9b2;
     --text-error: #e88383;
+    --text-warning: #e6be73;
     --text-on-accent: #0f1b17;
 
     --border-subtle: #2d3431;
     --border-strong: #404a46;
     --border-danger: #7a3e3e;
+    --border-warning: #6b5324;
 
     --accent: #5eae96;
     --accent-hover: #71bda6;
@@ -823,4 +831,251 @@ body {
 .category-edit-form {
   display: flex;
   flex-direction: column;
+}
+
+/* カード・ローン画面と今後の支払い予定 */
+.section-subnote {
+  margin-top: 2px;
+  font-size: 13px;
+}
+
+.checkbox-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.embedded-form {
+  padding: 16px 18px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  margin-bottom: 20px;
+}
+
+.info-banner {
+  margin: 0 0 14px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-info-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-accent);
+  font-size: 13px;
+}
+
+.input-with-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.input-with-action .select-input {
+  flex: 1;
+}
+
+.split-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.card-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.card-summary-item {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
+  background-color: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.card-summary-item.is-inactive {
+  background-color: var(--bg-subtle);
+  opacity: 0.85;
+}
+
+.card-summary-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.card-summary-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.card-summary-name {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.card-last4 {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.card-rule-line {
+  margin: -4px 0 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.badge-neutral {
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.badge-accent {
+  background-color: var(--bg-active);
+  color: var(--text-accent);
+}
+
+.badge-warning {
+  background-color: var(--bg-warning-subtle);
+  border: 1px solid var(--border-warning);
+  color: var(--text-warning);
+}
+
+.badge-muted {
+  background-color: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
+.card-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px 16px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.card-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.card-metric-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.card-metric-value {
+  font-size: 17px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.card-metric-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.shift-note {
+  font-size: 12px;
+  color: var(--text-warning);
+}
+
+.warning-note {
+  font-size: 12px;
+  color: var(--text-warning);
+  font-weight: 500;
+}
+
+.ok-note {
+  font-size: 12px;
+  color: var(--text-accent);
+  font-weight: 500;
+}
+
+.card-memo {
+  margin: 0;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-subtle);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.date-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* ローン返済進捗バー(CSP の style-src 'self' を維持するため native <progress> を使う) */
+.loan-progress-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.loan-progress-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.loan-progress-count {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.loan-progress-bar {
+  width: 100%;
+  height: 10px;
+  border: none;
+  border-radius: 999px;
+  overflow: hidden;
+  background-color: var(--bg-hover);
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.loan-progress-bar::-webkit-progress-bar {
+  background-color: var(--bg-hover);
+  border-radius: 999px;
+}
+
+.loan-progress-bar::-webkit-progress-value {
+  background-color: var(--accent);
+  border-radius: 999px;
+}
+
+.loan-progress-bar::-moz-progress-bar {
+  background-color: var(--accent);
+  border-radius: 999px;
 }

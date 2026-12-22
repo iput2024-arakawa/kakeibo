@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { getAppInfo, type AppInfo } from "./api";
+import { CardsPage } from "./pages/CardsPage";
 import { HomePage } from "./pages/HomePage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TransactionsPage } from "./pages/TransactionsPage";
@@ -103,12 +104,15 @@ export function App() {
           <HomePage
             appInfoState={appInfoState}
             onNavigateTransactions={() => setActivePage("transactions")}
+            onNavigateCards={() => setActivePage("cards")}
           />
         )}
         {activePage === "transactions" && <TransactionsPage />}
+        {activePage === "cards" && <CardsPage />}
         {activePage === "settings" && <SettingsPage />}
         {activePage !== "home" &&
           activePage !== "transactions" &&
+          activePage !== "cards" &&
           activePage !== "settings" && (
             <section className="panel" aria-label="画面の状態">
               <p className="placeholder-text">準備中</p>

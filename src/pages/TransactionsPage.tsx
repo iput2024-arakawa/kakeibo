@@ -3,12 +3,15 @@ import {
   createManualExpense,
   discardExpense,
   getMonthlyExpenseTotal,
+  listCards,
   listCategories,
   listMonthlyExpenses,
   updateManualExpense,
+  type Card,
   type Category,
   type Expense,
   type MonthlyExpenses,
+  type PaymentMethod,
 } from "../api";
 import { ColorDot } from "../components/ColorDot";
 import {
@@ -32,6 +35,8 @@ interface ExpenseFormValues {
   amount: string;
   shopName: string;
   categoryId: string;
+  paymentMethod: PaymentMethod;
+  cardId: string;
   memo: string;
 }
 
@@ -65,6 +70,7 @@ export function TransactionsPage() {
   const [yearMonth, setYearMonth] = useState<YearMonth>(currentYearMonth);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>("");
   const [categories, setCategories] = useState<Category[]>([]);
+  const [cards, setCards] = useState<Card[]>([]);
   const [monthlyData, setMonthlyData] = useState<MonthlyExpenses | null>(null);
   const [monthOverallTotal, setMonthOverallTotal] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -76,6 +82,8 @@ export function TransactionsPage() {
     amount: "",
     shopName: "",
     categoryId: "",
+    paymentMethod: "CASH",
+    cardId: "",
     memo: "",
   });
   const [formError, setFormError] = useState<string | null>(null);
@@ -86,6 +94,7 @@ export function TransactionsPage() {
   const [isDiscarding, setIsDiscarding] = useState<boolean>(false);
 
   const activeExpenseCategories = categories.filter((c) => c.isActive);
+  const activeCards = cards.filter((c) => c.isActive);
   const filterCategoryId =
     selectedCategoryId === "" ? null : Number(selectedCategoryId);
 
@@ -93,15 +102,18 @@ export function TransactionsPage() {
     setIsLoading(true);
     setLoadError(null);
     try {
-      const [allExpenseCategories, monthly, overallTotal] = await Promise.all([
-        listCategories({ kind: "EXPENSE", includeInactive: true }),
-        listMonthlyExpenses(yearMonth.year, yearMonth.month, filterCategoryId),
-        filterCategoryId === null
-          ? Promise.resolve<number | null>(null)
-          : getMonthlyExpenseTotal(yearMonth.year, yearMonth.month),
-      ]);
+      const [allExpenseCategories, allCards, monthly, overallTotal] =
+        await Promise.all([
+          listCategories({ kind: "EXPENSE", includeInactive: true }),
+          listCards(true),
+          listMonthlyExpenses(yearMonth.year, yearMonth.month, filterCategoryId),
+          filterCategoryId === null
+            ? Promise.resolve<number | null>(null)
+            : getMonthlyExpenseTotal(yearMonth.year, yearMonth.month),
+        ]);
 
       setCategories(allExpenseCategories);
+      setCards(allCards);
       setMonthlyData(monthly);
       setMonthOverallTotal(overallTotal ?? monthly.totalAmount);
     } catch (error: unknown) {
@@ -127,6 +139,8 @@ export function TransactionsPage() {
       amount: "",
       shopName: "",
       categoryId: defaultCategory ? String(defaultCategory.id) : "",
+      paymentMethod: "CASH",
+      cardId: "",
       memo: "",
     });
     setFormMode({ kind: "create" });
@@ -141,6 +155,8 @@ export function TransactionsPage() {
       amount: String(expense.amount),
       shopName: expense.shopName,
       categoryId: String(expense.categoryId),
+      paymentMethod: expense.paymentMethod,
+      cardId: expense.cardId !== null ? String(expense.cardId) : "",
       memo: expense.memo ?? "",
     });
     setFormMode({ kind: "edit", expense });
@@ -184,6 +200,16 @@ export function TransactionsPage() {
       return;
     }
 
+    let parsedCardId: number | null = null;
+    if (formValues.paymentMethod === "CARD") {
+      const candidate = Number(formValues.cardId);
+      if (!Number.isSafeInteger(candidate) || candidate <= 0) {
+        setFormError("カード払いではカードを選択してください。");
+        return;
+      }
+      parsedCardId = candidate;
+    }
+
     const memoValue =
       formValues.memo.trim().length > 0 ? formValues.memo.trim() : null;
 
@@ -195,6 +221,8 @@ export function TransactionsPage() {
           amount: parsedAmount,
           shopName: trimmedShop,
           categoryId: parsedCategoryId,
+          paymentMethod: formValues.paymentMethod,
+          cardId: parsedCardId,
           memo: memoValue,
         });
       } else if (formMode.kind === "edit") {
@@ -204,6 +232,8 @@ export function TransactionsPage() {
           amount: parsedAmount,
           shopName: trimmedShop,
           categoryId: parsedCategoryId,
+          paymentMethod: formValues.paymentMethod,
+          cardId: parsedCardId,
           memo: memoValue,
         });
       }
@@ -257,6 +287,19 @@ export function TransactionsPage() {
     return inactiveCurrent
       ? [inactiveCurrent, ...activeExpenseCategories]
       : activeExpenseCategories;
+  })();
+
+  // 編集時、元のカードが無効化されていた場合も現在の選択値として一覧に表示する
+  const formCardOptions: Card[] = (() => {
+    if (formMode.kind !== "edit" || formMode.expense.cardId === null) {
+      return activeCards;
+    }
+    const currentId = formMode.expense.cardId;
+    if (activeCards.some((c) => c.id === currentId)) {
+      return activeCards;
+    }
+    const inactiveCurrent = cards.find((c) => c.id === currentId);
+    return inactiveCurrent ? [inactiveCurrent, ...activeCards] : activeCards;
   })();
 
   const selectedCategoryName =
@@ -460,6 +503,65 @@ export function TransactionsPage() {
                 </select>
               </div>
 
+              <div className="form-field">
+                <label className="field-label" htmlFor="expense-payment-method">
+                  支払方法 <span className="required-mark">*</span>
+                </label>
+                <select
+                  id="expense-payment-method"
+                  className="select-input"
+                  value={formValues.paymentMethod}
+                  onChange={(e) => {
+                    const nextMethod = e.target.value as PaymentMethod;
+                    setFormValues((prev) => ({
+                      ...prev,
+                      paymentMethod: nextMethod,
+                      cardId:
+                        nextMethod === "CARD"
+                          ? prev.cardId ||
+                            (activeCards[0] ? String(activeCards[0].id) : "")
+                          : "",
+                    }));
+                  }}
+                >
+                  <option value="CASH">現金</option>
+                  <option value="CARD">カード</option>
+                </select>
+              </div>
+
+              {formValues.paymentMethod === "CARD" && (
+                <div className="form-field">
+                  <label className="field-label" htmlFor="expense-card">
+                    カード <span className="required-mark">*</span>
+                  </label>
+                  <select
+                    id="expense-card"
+                    className="select-input"
+                    value={formValues.cardId}
+                    onChange={(e) =>
+                      setFormValues((prev) => ({
+                        ...prev,
+                        cardId: e.target.value,
+                      }))
+                    }
+                    required
+                  >
+                    {formCardOptions.length === 0 && (
+                      <option value="">
+                        有効なカードがありません(カード画面で登録してください)
+                      </option>
+                    )}
+                    {formCardOptions.map((card) => (
+                      <option key={card.id} value={String(card.id)}>
+                        {card.isActive
+                          ? card.name
+                          : `${card.name} (無効・変更が必要)`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div className="form-field form-field-full">
                 <label className="field-label" htmlFor="expense-memo">
                   メモ(任意)
@@ -574,7 +676,10 @@ export function TransactionsPage() {
                           {formatYen(item.amount)}
                         </td>
                         <td className="col-method">
-                          {formatPaymentMethod(item.paymentMethod)}
+                          {formatPaymentMethod(
+                            item.paymentMethod,
+                            item.cardName,
+                          )}
                         </td>
                         <td className="col-actions">
                           <div className="row-actions">

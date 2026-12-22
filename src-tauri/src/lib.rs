@@ -35,6 +35,19 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::create_manual_expense,
             commands::update_manual_expense,
             commands::discard_expense,
+            commands::list_card_presets,
+            commands::list_cards,
+            commands::list_card_summaries,
+            commands::create_card,
+            commands::update_card,
+            commands::set_card_active,
+            commands::get_card_monthly_billing,
+            commands::get_card_remaining_payment,
+            commands::list_upcoming_payments,
+            commands::list_loans,
+            commands::create_loan,
+            commands::update_loan,
+            commands::set_loan_active,
         ])
         .run(tauri::generate_context!())
 }

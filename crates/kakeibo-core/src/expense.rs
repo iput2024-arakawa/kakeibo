@@ -4,6 +4,7 @@ use chrono::{DateTime, FixedOffset, NaiveDate};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
 
+use crate::card::get_card;
 use crate::category::{get_category, CategoryKind};
 use crate::error::{KakeiboError, Result};
 use crate::shop_name::normalize_shop_name;
@@ -33,6 +34,17 @@ impl PaymentMethod {
         match self {
             Self::Cash => "CASH",
             Self::Card => "CARD",
+        }
+    }
+
+    /// ユーザー入力から `PaymentMethod` を解釈する。
+    pub fn parse_input(raw: &str) -> Result<Self> {
+        match raw.trim() {
+            "CASH" => Ok(Self::Cash),
+            "CARD" => Ok(Self::Card),
+            _ => Err(KakeiboError::Validation(
+                "支払方法は現金(CASH)またはカード(CARD)を指定してください。".to_string(),
+            )),
         }
     }
 
@@ -122,6 +134,8 @@ pub struct Expense {
     pub category_name: String,
     pub category_color: String,
     pub payment_method: PaymentMethod,
+    pub card_id: Option<i64>,
+    pub card_name: Option<String>,
     pub source: TransactionSource,
     pub status: TransactionStatus,
     pub memo: Option<String>,
@@ -137,6 +151,8 @@ pub struct CreateManualExpenseInput {
     pub amount: i64,
     pub shop_name: String,
     pub category_id: i64,
+    pub payment_method: PaymentMethod,
+    pub card_id: Option<i64>,
     pub memo: Option<String>,
 }
 
@@ -148,6 +164,8 @@ pub struct UpdateManualExpenseInput {
     pub amount: i64,
     pub shop_name: String,
     pub category_id: i64,
+    pub payment_method: PaymentMethod,
+    pub card_id: Option<i64>,
     pub memo: Option<String>,
 }
 
@@ -171,6 +189,8 @@ struct ExpenseRow {
     category_name: String,
     category_color: String,
     payment_method: String,
+    card_id: Option<i64>,
+    card_name: Option<String>,
     source: String,
     status: String,
     memo: Option<String>,
@@ -197,6 +217,8 @@ impl TryFrom<ExpenseRow> for Expense {
             category_name: row.category_name,
             category_color: row.category_color,
             payment_method: PaymentMethod::parse_db(&row.payment_method)?,
+            card_id: row.card_id,
+            card_name: row.card_name,
             source: TransactionSource::parse_db(&row.source)?,
             status: TransactionStatus::parse_db(&row.status)?,
             memo: row.memo,
@@ -213,15 +235,19 @@ struct ValidatedExpenseFields {
     shop_name: String,
     shop_name_normalized: String,
     category_id: i64,
+    payment_method: PaymentMethod,
+    card_id: Option<i64>,
     memo: Option<String>,
 }
 
-/// 金額・店名・カテゴリ・メモの入力検査を行う。
+/// 金額・店名・カテゴリ・支払方法・メモの入力検査を行う。
 async fn validate_expense_fields(
     pool: &SqlitePool,
     amount: i64,
     shop_name: &str,
     category_id: i64,
+    payment_method: PaymentMethod,
+    card_id: Option<i64>,
     memo: Option<&str>,
 ) -> Result<ValidatedExpenseFields> {
     if !(MIN_EXPENSE_AMOUNT..=MAX_EXPENSE_AMOUNT).contains(&amount) {
@@ -286,11 +312,44 @@ async fn validate_expense_fields(
         ));
     }
 
+    let validated_card_id = match (payment_method, card_id) {
+        (PaymentMethod::Cash, None) => None,
+        (PaymentMethod::Cash, Some(_)) => {
+            return Err(KakeiboError::Validation(
+                "現金払いではカードを指定できません。".to_string(),
+            ));
+        }
+        (PaymentMethod::Card, None) => {
+            return Err(KakeiboError::Validation(
+                "カード払いではカードを選択してください。".to_string(),
+            ));
+        }
+        (PaymentMethod::Card, Some(cid)) => {
+            let card = match get_card(pool, cid).await {
+                Ok(c) => c,
+                Err(KakeiboError::NotFound(_)) => {
+                    return Err(KakeiboError::Validation(
+                        "指定されたカードが見つかりません。".to_string(),
+                    ));
+                }
+                Err(err) => return Err(err),
+            };
+            if !card.is_active {
+                return Err(KakeiboError::Validation(
+                    "無効なカードは選択できません。".to_string(),
+                ));
+            }
+            Some(card.id)
+        }
+    };
+
     Ok(ValidatedExpenseFields {
         amount,
         shop_name: trimmed_shop.to_string(),
         shop_name_normalized: normalized,
         category_id: category.id,
+        payment_method,
+        card_id: validated_card_id,
         memo: normalized_memo,
     })
 }
@@ -298,10 +357,11 @@ async fn validate_expense_fields(
 const SELECT_EXPENSE_COLUMNS: &str = "SELECT \
     t.id, t.used_on, t.amount, t.shop_name, t.shop_name_normalized, \
     t.category_id, c.name AS category_name, c.color AS category_color, \
-    t.payment_method, t.source, t.status, t.memo, \
+    t.payment_method, t.card_id, card.name AS card_name, t.source, t.status, t.memo, \
     t.created_at, t.updated_at, t.discarded_at \
 FROM transactions t \
-INNER JOIN categories c ON c.id = t.category_id";
+INNER JOIN categories c ON c.id = t.category_id \
+LEFT JOIN cards card ON card.id = t.card_id";
 
 /// ID で支出明細を 1 件取得する。
 pub async fn get_expense(pool: &SqlitePool, id: i64) -> Result<Expense> {
@@ -313,7 +373,7 @@ pub async fn get_expense(pool: &SqlitePool, id: i64) -> Result<Expense> {
     Expense::try_from(row)
 }
 
-/// 手入力の支出を追加する(`source=MANUAL`, `status=CONFIRMED`, `payment_method=CASH`)。
+/// 手入力の支出を追加する(`source=MANUAL`, `status=CONFIRMED`)。
 pub async fn create_manual_expense(
     pool: &SqlitePool,
     input: CreateManualExpenseInput,
@@ -323,6 +383,8 @@ pub async fn create_manual_expense(
         input.amount,
         &input.shop_name,
         input.category_id,
+        input.payment_method,
+        input.card_id,
         input.memo.as_deref(),
     )
     .await?;
@@ -333,15 +395,16 @@ pub async fn create_manual_expense(
     let result = sqlx::query(
         "INSERT INTO transactions (\
             used_on, amount, shop_name, shop_name_normalized, category_id, \
-            payment_method, source, status, memo, created_at, updated_at, discarded_at\
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+            payment_method, card_id, source, status, memo, created_at, updated_at, discarded_at\
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
     )
     .bind(&used_on)
     .bind(validated.amount)
     .bind(&validated.shop_name)
     .bind(&validated.shop_name_normalized)
     .bind(validated.category_id)
-    .bind(PaymentMethod::Cash.as_str())
+    .bind(validated.payment_method.as_str())
+    .bind(validated.card_id)
     .bind(TransactionSource::Manual.as_str())
     .bind(TransactionStatus::Confirmed.as_str())
     .bind(&validated.memo)
@@ -353,7 +416,7 @@ pub async fn create_manual_expense(
     get_expense(pool, result.last_insert_rowid()).await
 }
 
-/// 手入力の支出を更新する(日付・金額・店名・カテゴリ・メモ)。
+/// 手入力の支出を更新する(日付・金額・店名・カテゴリ・支払方法・メモ)。
 ///
 /// 手入力(`source=MANUAL`)以外の明細や、取り消し済みの明細は更新できない。
 pub async fn update_manual_expense(
@@ -377,6 +440,8 @@ pub async fn update_manual_expense(
         input.amount,
         &input.shop_name,
         input.category_id,
+        input.payment_method,
+        input.card_id,
         input.memo.as_deref(),
     )
     .await?;
@@ -387,7 +452,7 @@ pub async fn update_manual_expense(
     sqlx::query(
         "UPDATE transactions \
          SET used_on = ?, amount = ?, shop_name = ?, shop_name_normalized = ?, \
-             category_id = ?, memo = ?, updated_at = ? \
+             category_id = ?, payment_method = ?, card_id = ?, memo = ?, updated_at = ? \
          WHERE id = ?",
     )
     .bind(&used_on)
@@ -395,6 +460,8 @@ pub async fn update_manual_expense(
     .bind(&validated.shop_name)
     .bind(&validated.shop_name_normalized)
     .bind(validated.category_id)
+    .bind(validated.payment_method.as_str())
+    .bind(validated.card_id)
     .bind(&validated.memo)
     .bind(&now)
     .bind(input.id)
@@ -532,6 +599,7 @@ pub async fn monthly_expense_total(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::card::{create_card, set_card_active, CardIssuer, CardKind, CreateCardInput};
     use crate::category::{list_categories, set_category_active};
     use crate::db::open_in_memory;
 
@@ -542,6 +610,24 @@ mod tests {
             .first()
             .expect("初期カテゴリが存在すること")
             .id
+    }
+
+    fn cash_input(
+        used_on: NaiveDate,
+        amount: i64,
+        shop_name: &str,
+        category_id: i64,
+        memo: Option<String>,
+    ) -> CreateManualExpenseInput {
+        CreateManualExpenseInput {
+            used_on,
+            amount,
+            shop_name: shop_name.to_string(),
+            category_id,
+            payment_method: PaymentMethod::Cash,
+            card_id: None,
+            memo,
+        }
     }
 
     #[tokio::test]
@@ -555,13 +641,13 @@ mod tests {
 
         let created = create_manual_expense(
             &pool,
-            CreateManualExpenseInput {
-                used_on: NaiveDate::from_ymd_opt(2026, 12, 15).expect("有効な日付"),
-                amount: 1580,
-                shop_name: "　ＳＵＰＥＲ　ﾏｰｹｯﾄ　".to_string(),
-                category_id: food_id,
-                memo: Some(" 夕飯の食材 ".to_string()),
-            },
+            cash_input(
+                NaiveDate::from_ymd_opt(2026, 12, 15).expect("有効な日付"),
+                1580,
+                "　ＳＵＰＥＲ　ﾏｰｹｯﾄ　",
+                food_id,
+                Some(" 夕飯の食材 ".to_string()),
+            ),
         )
         .await
         .expect("手入力の支出を追加できること");
@@ -572,6 +658,8 @@ mod tests {
         assert_eq!(created.category_id, food_id);
         assert_eq!(created.category_name, "食費");
         assert_eq!(created.payment_method, PaymentMethod::Cash);
+        assert_eq!(created.card_id, None);
+        assert_eq!(created.card_name, None);
         assert_eq!(created.source, TransactionSource::Manual);
         assert_eq!(created.status, TransactionStatus::Confirmed);
         assert_eq!(created.memo.as_deref(), Some("夕飯の食材"));
@@ -586,6 +674,8 @@ mod tests {
                 amount: 2400,
                 shop_name: "Cafe ABC".to_string(),
                 category_id: dining_id,
+                payment_method: PaymentMethod::Cash,
+                card_id: None,
                 memo: Some("   ".to_string()),
             },
         )
@@ -625,6 +715,8 @@ mod tests {
                 amount: 100,
                 shop_name: "テスト".to_string(),
                 category_id: dining_id,
+                payment_method: PaymentMethod::Cash,
+                card_id: None,
                 memo: None,
             },
         )
@@ -639,6 +731,133 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn supports_card_payment_on_manual_expense_and_validates_card() {
+        let pool = open_in_memory().await.expect("メモリDBを開けること");
+        let food_id = first_category_id(&pool, CategoryKind::Expense).await;
+        let date = NaiveDate::from_ymd_opt(2026, 12, 10).expect("有効な日付");
+
+        let rakuten = create_card(
+            &pool,
+            CreateCardInput {
+                name: "楽天カード".to_string(),
+                issuer: CardIssuer::Rakuten,
+                kind: CardKind::Credit,
+                closing_day: 31,
+                payment_day: 27,
+                payment_month_offset: 1,
+                last4: Some("1111".to_string()),
+                planned_cancel: false,
+                memo: None,
+            },
+        )
+        .await
+        .expect("カード作成");
+
+        // 有効なカードで手入力追加
+        let created = create_manual_expense(
+            &pool,
+            CreateManualExpenseInput {
+                used_on: date,
+                amount: 4200,
+                shop_name: "ドラッグストア".to_string(),
+                category_id: food_id,
+                payment_method: PaymentMethod::Card,
+                card_id: Some(rakuten.id),
+                memo: None,
+            },
+        )
+        .await
+        .expect("カード払いの手入力ができること");
+
+        assert_eq!(created.payment_method, PaymentMethod::Card);
+        assert_eq!(created.card_id, Some(rakuten.id));
+        assert_eq!(created.card_name.as_deref(), Some("楽天カード"));
+        assert_eq!(created.source, TransactionSource::Manual);
+        assert_eq!(created.status, TransactionStatus::Confirmed);
+
+        // 月次一覧にもカード名が入る
+        let monthly = list_monthly_expenses(&pool, 2026, 12, None)
+            .await
+            .expect("月次一覧");
+        assert_eq!(monthly.items.len(), 1);
+        assert_eq!(monthly.items[0].card_name.as_deref(), Some("楽天カード"));
+
+        // 現金払いに戻せる
+        let switched_cash = update_manual_expense(
+            &pool,
+            UpdateManualExpenseInput {
+                id: created.id,
+                used_on: date,
+                amount: 4200,
+                shop_name: "ドラッグストア".to_string(),
+                category_id: food_id,
+                payment_method: PaymentMethod::Cash,
+                card_id: None,
+                memo: None,
+            },
+        )
+        .await
+        .expect("現金払いに変更できること");
+        assert_eq!(switched_cash.payment_method, PaymentMethod::Cash);
+        assert_eq!(switched_cash.card_id, None);
+        assert_eq!(switched_cash.card_name, None);
+
+        // 現金払いで card_id を指定するとエラー
+        let cash_with_card = create_manual_expense(
+            &pool,
+            CreateManualExpenseInput {
+                used_on: date,
+                amount: 500,
+                shop_name: "テスト".to_string(),
+                category_id: food_id,
+                payment_method: PaymentMethod::Cash,
+                card_id: Some(rakuten.id),
+                memo: None,
+            },
+        )
+        .await
+        .expect_err("現金払いでカード指定はエラー");
+        assert!(matches!(cash_with_card, KakeiboError::Validation(_)));
+
+        // カード払いで card_id が None だとエラー
+        let card_without_id = create_manual_expense(
+            &pool,
+            CreateManualExpenseInput {
+                used_on: date,
+                amount: 500,
+                shop_name: "テスト".to_string(),
+                category_id: food_id,
+                payment_method: PaymentMethod::Card,
+                card_id: None,
+                memo: None,
+            },
+        )
+        .await
+        .expect_err("カード払いでカード未指定はエラー");
+        assert!(matches!(card_without_id, KakeiboError::Validation(_)));
+
+        // 無効なカードはエラー
+        set_card_active(&pool, rakuten.id, false)
+            .await
+            .expect("無効化");
+        let inactive_card = create_manual_expense(
+            &pool,
+            CreateManualExpenseInput {
+                used_on: date,
+                amount: 500,
+                shop_name: "テスト".to_string(),
+                category_id: food_id,
+                payment_method: PaymentMethod::Card,
+                card_id: Some(rakuten.id),
+                memo: None,
+            },
+        )
+        .await
+        .expect_err("無効カードはエラー");
+        assert!(matches!(inactive_card, KakeiboError::Validation(_)));
+    }
+
+    #[tokio::test]
     async fn validates_amount_shop_name_category_and_memo() {
         let pool = open_in_memory().await.expect("メモリDBを開けること");
         let expense_cat = first_category_id(&pool, CategoryKind::Expense).await;
@@ -649,13 +868,7 @@ mod tests {
         for invalid_amount in [0, -500, MAX_EXPENSE_AMOUNT + 1] {
             let err = create_manual_expense(
                 &pool,
-                CreateManualExpenseInput {
-                    used_on: date,
-                    amount: invalid_amount,
-                    shop_name: "テスト店".to_string(),
-                    category_id: expense_cat,
-                    memo: None,
-                },
+                cash_input(date, invalid_amount, "テスト店", expense_cat, None),
             )
             .await
             .expect_err("範囲外の金額はエラー");
@@ -663,56 +876,36 @@ mod tests {
         }
         create_manual_expense(
             &pool,
-            CreateManualExpenseInput {
-                used_on: date,
-                amount: MIN_EXPENSE_AMOUNT,
-                shop_name: "最小額".to_string(),
-                category_id: expense_cat,
-                memo: None,
-            },
+            cash_input(date, MIN_EXPENSE_AMOUNT, "最小額", expense_cat, None),
         )
         .await
         .expect("1円は許可されること");
         create_manual_expense(
             &pool,
-            CreateManualExpenseInput {
-                used_on: date,
-                amount: MAX_EXPENSE_AMOUNT,
-                shop_name: "最大額".to_string(),
-                category_id: expense_cat,
-                memo: None,
-            },
+            cash_input(date, MAX_EXPENSE_AMOUNT, "最大額", expense_cat, None),
         )
         .await
         .expect("1億円は許可されること");
 
         // 店名: 空・空白のみ・101文字はエラー
         for bad_shop in ["", "   　 ", &"あ".repeat(MAX_SHOP_NAME_LEN + 1)] {
-            let err = create_manual_expense(
-                &pool,
-                CreateManualExpenseInput {
-                    used_on: date,
-                    amount: 500,
-                    shop_name: bad_shop.to_string(),
-                    category_id: expense_cat,
-                    memo: None,
-                },
-            )
-            .await
-            .expect_err("不正な店名はエラー");
+            let err =
+                create_manual_expense(&pool, cash_input(date, 500, bad_shop, expense_cat, None))
+                    .await
+                    .expect_err("不正な店名はエラー");
             assert!(matches!(err, KakeiboError::Validation(_)));
         }
 
         // メモ: 501文字はエラー、500文字はOK
         let long_memo_err = create_manual_expense(
             &pool,
-            CreateManualExpenseInput {
-                used_on: date,
-                amount: 500,
-                shop_name: "メモテスト".to_string(),
-                category_id: expense_cat,
-                memo: Some("い".repeat(MAX_MEMO_LEN + 1)),
-            },
+            cash_input(
+                date,
+                500,
+                "メモテスト",
+                expense_cat,
+                Some("い".repeat(MAX_MEMO_LEN + 1)),
+            ),
         )
         .await
         .expect_err("501文字のメモはエラー");
@@ -720,13 +913,13 @@ mod tests {
 
         create_manual_expense(
             &pool,
-            CreateManualExpenseInput {
-                used_on: date,
-                amount: 500,
-                shop_name: "メモ境界".to_string(),
-                category_id: expense_cat,
-                memo: Some("い".repeat(MAX_MEMO_LEN)),
-            },
+            cash_input(
+                date,
+                500,
+                "メモ境界",
+                expense_cat,
+                Some("い".repeat(MAX_MEMO_LEN)),
+            ),
         )
         .await
         .expect("500文字のメモは許可されること");
@@ -734,13 +927,7 @@ mod tests {
         // 収入カテゴリはエラー
         let income_cat_err = create_manual_expense(
             &pool,
-            CreateManualExpenseInput {
-                used_on: date,
-                amount: 500,
-                shop_name: "収入カテゴリ指定".to_string(),
-                category_id: income_cat,
-                memo: None,
-            },
+            cash_input(date, 500, "収入カテゴリ指定", income_cat, None),
         )
         .await
         .expect_err("収入カテゴリは指定不可");
@@ -749,13 +936,7 @@ mod tests {
         // 存在しないカテゴリはエラー
         let missing_cat_err = create_manual_expense(
             &pool,
-            CreateManualExpenseInput {
-                used_on: date,
-                amount: 500,
-                shop_name: "存在しないカテゴリ".to_string(),
-                category_id: 999_999,
-                memo: None,
-            },
+            cash_input(date, 500, "存在しないカテゴリ", 999_999, None),
         )
         .await
         .expect_err("存在しないカテゴリは指定不可");
@@ -767,13 +948,7 @@ mod tests {
             .expect("無効化");
         let inactive_cat_err = create_manual_expense(
             &pool,
-            CreateManualExpenseInput {
-                used_on: date,
-                amount: 500,
-                shop_name: "無効カテゴリ指定".to_string(),
-                category_id: expense_cat,
-                memo: None,
-            },
+            cash_input(date, 500, "無効カテゴリ指定", expense_cat, None),
         )
         .await
         .expect_err("無効なカテゴリは指定不可");
@@ -810,6 +985,8 @@ mod tests {
                 amount: 3500,
                 shop_name: "書き換え".to_string(),
                 category_id: cat_id,
+                payment_method: PaymentMethod::Cash,
+                card_id: None,
                 memo: None,
             },
         )
@@ -830,13 +1007,13 @@ mod tests {
         // 2026-11(別月)
         create_manual_expense(
             &pool,
-            CreateManualExpenseInput {
-                used_on: NaiveDate::from_ymd_opt(2026, 11, 30).expect("有効な日付"),
-                amount: 9999,
-                shop_name: "先月の買い物".to_string(),
-                category_id: food_id,
-                memo: None,
-            },
+            cash_input(
+                NaiveDate::from_ymd_opt(2026, 11, 30).expect("有効な日付"),
+                9999,
+                "先月の買い物",
+                food_id,
+                None,
+            ),
         )
         .await
         .expect("11月明細");
@@ -844,39 +1021,39 @@ mod tests {
         // 2026-12(対象月)
         create_manual_expense(
             &pool,
-            CreateManualExpenseInput {
-                used_on: NaiveDate::from_ymd_opt(2026, 12, 1).expect("有効な日付"),
-                amount: 1000,
-                shop_name: "月初スーパー".to_string(),
-                category_id: food_id,
-                memo: None,
-            },
+            cash_input(
+                NaiveDate::from_ymd_opt(2026, 12, 1).expect("有効な日付"),
+                1000,
+                "月初スーパー",
+                food_id,
+                None,
+            ),
         )
         .await
         .expect("12/1明細");
 
         create_manual_expense(
             &pool,
-            CreateManualExpenseInput {
-                used_on: NaiveDate::from_ymd_opt(2026, 12, 20).expect("有効な日付"),
-                amount: 2500,
-                shop_name: "レストラン".to_string(),
-                category_id: dining_id,
-                memo: None,
-            },
+            cash_input(
+                NaiveDate::from_ymd_opt(2026, 12, 20).expect("有効な日付"),
+                2500,
+                "レストラン",
+                dining_id,
+                None,
+            ),
         )
         .await
         .expect("12/20明細");
 
         let to_discard = create_manual_expense(
             &pool,
-            CreateManualExpenseInput {
-                used_on: NaiveDate::from_ymd_opt(2026, 12, 15).expect("有効な日付"),
-                amount: 5000,
-                shop_name: "取り消し対象".to_string(),
-                category_id: food_id,
-                memo: None,
-            },
+            cash_input(
+                NaiveDate::from_ymd_opt(2026, 12, 15).expect("有効な日付"),
+                5000,
+                "取り消し対象",
+                food_id,
+                None,
+            ),
         )
         .await
         .expect("12/15明細");

@@ -49,6 +49,14 @@ pub fn parse_date_input(raw: &str) -> Result<NaiveDate> {
     })
 }
 
+/// 基準日入力を解釈する(未指定または空文字のときは日本時間の今日を返す)。
+pub fn resolve_as_of_date(raw: Option<&str>) -> Result<NaiveDate> {
+    match raw {
+        Some(text) if !text.trim().is_empty() => parse_date_input(text),
+        _ => Ok(now_jst().date_naive()),
+    }
+}
+
 /// 指定した年月の開始日と終了日を返す。
 pub fn month_date_range(year: i32, month: u32) -> Result<(NaiveDate, NaiveDate)> {
     if !(1900..=9999).contains(&year) || !(1..=12).contains(&month) {

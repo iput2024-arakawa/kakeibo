@@ -376,7 +376,9 @@ mod tests {
 
     use super::*;
     use crate::db::open_in_memory;
-    use crate::expense::{create_manual_expense, discard_expense, CreateManualExpenseInput};
+    use crate::expense::{
+        create_manual_expense, discard_expense, CreateManualExpenseInput, PaymentMethod,
+    };
 
     #[tokio::test]
     async fn seeds_initial_expense_and_income_categories() {
@@ -579,6 +581,8 @@ mod tests {
                 amount: 1200,
                 shop_name: "テスト商店".to_string(),
                 category_id: custom.id,
+                payment_method: PaymentMethod::Cash,
+                card_id: None,
                 memo: None,
             },
         )

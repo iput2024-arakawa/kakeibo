@@ -1,4 +1,10 @@
-import type { PaymentMethod } from "../api";
+import type {
+  CardIssuer,
+  CardKind,
+  LoanKind,
+  PaymentMethod,
+  UpcomingPaymentKind,
+} from "../api";
 
 /** 年月を表す値。 */
 export interface YearMonth {
@@ -43,13 +49,99 @@ export function formatYearMonth(ym: YearMonth): string {
   return `${ym.year}年${ym.month}月`;
 }
 
+/** `YYYY-MM-DD` を `M/D` 形式の短い表記にする。 */
+export function formatShortMonthDay(dateStr: string): string {
+  const match = /^\d{4}-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (!match) {
+    return dateStr;
+  }
+  return `${Number(match[1])}/${Number(match[2])}`;
+}
+
+/** 銀行休業日(土日祝・年末年始)による支払日のずれ注記を作る(`銀行休業日のため◯/◯→◯/◯`)。 */
+export function formatShiftNote(scheduled: string, actual: string): string {
+  return `銀行休業日のため${formatShortMonthDay(scheduled)}→${formatShortMonthDay(actual)}`;
+}
+
+/** 日(1〜31)の表示ラベル(31 は「月末」)。 */
+export function formatDayOfMonth(day: number): string {
+  return day === 31 ? "月末" : `${day}日`;
+}
+
+/** 締め日・支払日ルールの表示ラベル。 */
+export function formatBillingRuleLabel(
+  closingDay: number,
+  paymentDay: number,
+  offset: number,
+): string {
+  const closing = closingDay === 31 ? "月末締め" : `${closingDay}日締め`;
+  const offsetLabel = offset === 2 ? "翌々月" : "翌月";
+  const payment = paymentDay === 31 ? "末払い" : `${paymentDay}日払い`;
+  return `${closing}・${offsetLabel}${payment}`;
+}
+
 /** 支払方法の画面表示ラベル。 */
-export function formatPaymentMethod(method: PaymentMethod): string {
+export function formatPaymentMethod(
+  method: PaymentMethod,
+  cardName?: string | null,
+): string {
   switch (method) {
     case "CASH":
       return "現金";
     case "CARD":
-      return "カード";
+      return cardName && cardName.trim().length > 0 ? cardName : "カード";
+  }
+}
+
+/** カード会社の表示ラベル。 */
+export function formatCardIssuer(issuer: CardIssuer): string {
+  switch (issuer) {
+    case "RAKUTEN":
+      return "楽天カード";
+    case "AMAZON_MASTERCARD":
+      return "Amazon Mastercard";
+    case "JCB":
+      return "JCB";
+    case "PAIDY":
+      return "ペイディ";
+    case "ORICO":
+      return "オリコ";
+    case "OTHER":
+      return "その他";
+  }
+}
+
+/** カードの種類の表示ラベル。 */
+export function formatCardKind(kind: CardKind): string {
+  switch (kind) {
+    case "CREDIT":
+      return "クレジット";
+    case "BNPL":
+      return "あと払い";
+    case "LOAN":
+      return "ローン";
+  }
+}
+
+/** ローン・分割払いの種別ラベル。 */
+export function formatLoanKind(kind: LoanKind): string {
+  switch (kind) {
+    case "LOAN":
+      return "ローン";
+    case "INSTALLMENT":
+      return "分割払い";
+  }
+}
+
+/** 今後の支払い予定の種別ラベル。 */
+export function formatUpcomingPaymentKind(kind: UpcomingPaymentKind): string {
+  switch (kind) {
+    case "CARD_BILLING":
+      return "カード請求";
+    case "LOAN":
+      return "ローン";
+    case "INSTALLMENT":
+      return "分割払い";
   }
 }
 
