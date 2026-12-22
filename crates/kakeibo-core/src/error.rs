@@ -20,6 +20,18 @@ pub enum KakeiboError {
     /// 入力値や設定値が不正な場合のエラー。
     #[error("入力エラー: {0}")]
     Validation(String),
+
+    /// 対象のデータが見つからない場合のエラー。
+    #[error("データ未検出: {0}")]
+    NotFound(String),
+
+    /// 重複や状態不整合により操作できない場合のエラー。
+    #[error("競合エラー: {0}")]
+    Conflict(String),
+
+    /// データベースに保存された値の形式が想定外だった場合のエラー。
+    #[error("データ不整合: {0}")]
+    DataIntegrity(String),
 }
 
 /// 家計簿コア共通の Result 型。
@@ -36,7 +48,10 @@ impl KakeiboError {
                 "データベースの更新(マイグレーション)に失敗しました。".to_string()
             }
             Self::Io(_) => "ファイルまたはフォルダの操作に失敗しました。".to_string(),
-            Self::Validation(message) => message.clone(),
+            Self::Validation(message) | Self::NotFound(message) | Self::Conflict(message) => {
+                message.clone()
+            }
+            Self::DataIntegrity(_) => "保存されたデータの形式を読み取れませんでした。".to_string(),
         }
     }
 }

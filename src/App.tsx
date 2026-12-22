@@ -1,5 +1,9 @@
 import { useEffect, useState } from "react";
 import { getAppInfo, type AppInfo } from "./api";
+import { HomePage } from "./pages/HomePage";
+import { SettingsPage } from "./pages/SettingsPage";
+import { TransactionsPage } from "./pages/TransactionsPage";
+import { formatErrorMessage } from "./utils/format";
 
 type PageId =
   | "home"
@@ -28,13 +32,6 @@ type AppInfoState =
   | { status: "ready"; data: AppInfo }
   | { status: "error"; message: string };
 
-function formatErrorMessage(error: unknown): string {
-  if (typeof error === "string" && error.trim().length > 0) {
-    return error;
-  }
-  return "アプリ情報の取得に失敗しました。";
-}
-
 export function App() {
   const [activePage, setActivePage] = useState<PageId>("home");
   const [appInfoState, setAppInfoState] = useState<AppInfoState>({
@@ -54,7 +51,10 @@ export function App() {
         if (!cancelled) {
           setAppInfoState({
             status: "error",
-            message: formatErrorMessage(error),
+            message: formatErrorMessage(
+              error,
+              "アプリ情報の取得に失敗しました。",
+            ),
           });
         }
       });
@@ -99,35 +99,21 @@ export function App() {
           <h1 className="page-title">{currentNav.label}</h1>
         </header>
 
-        <section className="panel" aria-label="画面の状態">
-          <p className="placeholder-text">準備中</p>
-        </section>
-
         {activePage === "home" && (
-          <section className="panel" aria-label="アプリ情報">
-            <h2 className="panel-title">アプリ情報</h2>
-            {appInfoState.status === "loading" && (
-              <p className="muted-text">読み込み中...</p>
-            )}
-            {appInfoState.status === "error" && (
-              <p className="error-text" role="alert">
-                {appInfoState.message}
-              </p>
-            )}
-            {appInfoState.status === "ready" && (
-              <dl className="info-list">
-                <div className="info-row">
-                  <dt>アプリバージョン</dt>
-                  <dd>v{appInfoState.data.appVersion}</dd>
-                </div>
-                <div className="info-row">
-                  <dt>DBスキーマバージョン</dt>
-                  <dd>v{appInfoState.data.schemaVersion}</dd>
-                </div>
-              </dl>
-            )}
-          </section>
+          <HomePage
+            appInfoState={appInfoState}
+            onNavigateTransactions={() => setActivePage("transactions")}
+          />
         )}
+        {activePage === "transactions" && <TransactionsPage />}
+        {activePage === "settings" && <SettingsPage />}
+        {activePage !== "home" &&
+          activePage !== "transactions" &&
+          activePage !== "settings" && (
+            <section className="panel" aria-label="画面の状態">
+              <p className="placeholder-text">準備中</p>
+            </section>
+          )}
       </main>
     </div>
   );
