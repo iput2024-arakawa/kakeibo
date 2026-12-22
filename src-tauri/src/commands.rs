@@ -6,6 +6,9 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+use kakeibo_core::alert::{
+    self, Alert, AlertFilter, AlertKind, AlertSeverity, EvaluateAlertsResult, NotificationSettings,
+};
 use kakeibo_core::analytics::{
     self, CategoryBreakdown, CategoryBreakdownItem, MonthlyBalancePeriod, MonthlyBalanceSummary,
     MonthlyTrendPoint, PaymentMethodBreakdown, PaymentMethodBreakdownItem,
@@ -17,6 +20,10 @@ use kakeibo_core::bank_import::{
     PendingDeposit, ResolveDepositAsIncomeInput, MAX_BANK_CSV_BYTES,
 };
 use kakeibo_core::billing::{BillingCycle, YearMonth};
+use kakeibo_core::budget::{
+    self, Budget, BudgetProgressItem, BudgetUsageStatus, CreateBudgetInput, MonthlyBudgetProgress,
+    UpdateBudgetInput,
+};
 use kakeibo_core::card::{
     self, Card, CardIssuer, CardKind, CardPreset, CreateCardInput, UpdateCardInput,
 };
@@ -28,6 +35,9 @@ use kakeibo_core::email_import::{self, EmailSyncState, EmailSyncSummary, FailedE
 use kakeibo_core::expense::{
     self, CreateManualExpenseInput, Expense, MonthlyExpenses, PaymentMethod, ReviewReason,
     TransactionSource, TransactionStatus, UpdateManualExpenseInput,
+};
+use kakeibo_core::forecast::{
+    self, BalanceForecast, BalanceReliability, BalanceShortage, ForecastEvent, ForecastEventKind,
 };
 use kakeibo_core::income::{
     self, BusinessDayShiftRule, CreateManualIncomeInput, CreateRecurringIncomeInput, Income,
@@ -43,10 +53,12 @@ use kakeibo_core::payment::{
 };
 use kakeibo_core::time::{format_date, format_datetime, parse_date_input, resolve_as_of_date};
 use kakeibo_core::watch;
+use kakeibo_core::withdrawal_check::{self, WithdrawalCheckItem, WithdrawalCheckStatus};
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
 
 use crate::gmail::GmailStatus;
+use crate::notifications;
 use crate::AppState;
 
 /// 画面に返すアプリの基本情報。
@@ -215,6 +227,7 @@ pub struct CardPresetDto {
     pub closing_day: u32,
     pub payment_day: u32,
     pub payment_month_offset: u32,
+    pub default_bank_withdrawal_keyword: Option<String>,
 }
 
 impl From<CardPreset> for CardPresetDto {
@@ -226,6 +239,9 @@ impl From<CardPreset> for CardPresetDto {
             closing_day: value.closing_day,
             payment_day: value.payment_day,
             payment_month_offset: value.payment_month_offset,
+            default_bank_withdrawal_keyword: value
+                .default_bank_withdrawal_keyword
+                .map(ToString::to_string),
         }
     }
 }
@@ -243,6 +259,7 @@ pub struct CardDto {
     pub payment_month_offset: u32,
     pub last4: Option<String>,
     pub email_tracking_since: Option<String>,
+    pub bank_withdrawal_keyword: Option<String>,
     pub is_active: bool,
     pub planned_cancel: bool,
     pub memo: Option<String>,
@@ -262,6 +279,7 @@ impl From<Card> for CardDto {
             payment_month_offset: value.payment_month_offset,
             last4: value.last4,
             email_tracking_since: value.email_tracking_since.map(format_date),
+            bank_withdrawal_keyword: value.bank_withdrawal_keyword,
             is_active: value.is_active,
             planned_cancel: value.planned_cancel,
             memo: value.memo,
@@ -283,6 +301,7 @@ pub struct CreateCardArgs {
     pub payment_month_offset: u32,
     pub last4: Option<String>,
     pub email_tracking_since: Option<String>,
+    pub bank_withdrawal_keyword: Option<String>,
     pub planned_cancel: bool,
     pub memo: Option<String>,
 }
@@ -300,6 +319,7 @@ pub struct UpdateCardArgs {
     pub payment_month_offset: u32,
     pub last4: Option<String>,
     pub email_tracking_since: Option<String>,
+    pub bank_withdrawal_keyword: Option<String>,
     pub planned_cancel: bool,
     pub memo: Option<String>,
 }
@@ -691,6 +711,7 @@ pub async fn monthly_expense_total(
 /// 手入力の支出を追加する。
 #[tauri::command]
 pub async fn create_manual_expense(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     input: CreateManualExpenseArgs,
 ) -> Result<ExpenseDto, String> {
@@ -712,12 +733,14 @@ pub async fn create_manual_expense(
     .await
     .map_err(|err| err.user_message())?;
 
+    notifications::evaluate_and_notify_best_effort(&app, &state.pool).await;
     Ok(ExpenseDto::from(created))
 }
 
 /// 手入力の支出を更新する。
 #[tauri::command]
 pub async fn update_manual_expense(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     input: UpdateManualExpenseArgs,
 ) -> Result<ExpenseDto, String> {
@@ -740,15 +763,21 @@ pub async fn update_manual_expense(
     .await
     .map_err(|err| err.user_message())?;
 
+    notifications::evaluate_and_notify_best_effort(&app, &state.pool).await;
     Ok(ExpenseDto::from(updated))
 }
 
 /// 支出明細を取り消す(論理削除)。
 #[tauri::command]
-pub async fn discard_expense(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+pub async fn discard_expense(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<(), String> {
     expense::discard_expense(&state.pool, id)
         .await
         .map_err(|err| err.user_message())?;
+    notifications::evaluate_and_notify_best_effort(&app, &state.pool).await;
     Ok(())
 }
 
@@ -774,12 +803,14 @@ pub async fn count_needs_review_expenses(state: State<'_, AppState>) -> Result<i
 /// 要確認(`NEEDS_REVIEW`)の支出明細を確定にする。
 #[tauri::command]
 pub async fn confirm_review_expense(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     id: i64,
 ) -> Result<ExpenseDto, String> {
     let updated = expense::confirm_review_expense(&state.pool, id)
         .await
         .map_err(|err| err.user_message())?;
+    notifications::evaluate_and_notify_best_effort(&app, &state.pool).await;
     Ok(ExpenseDto::from(updated))
 }
 
@@ -822,6 +853,7 @@ pub async fn list_card_summaries(
 /// 新しいカードを登録する。
 #[tauri::command]
 pub async fn create_card(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     input: CreateCardArgs,
 ) -> Result<CardDto, String> {
@@ -845,18 +877,21 @@ pub async fn create_card(
             payment_month_offset: input.payment_month_offset,
             last4: input.last4,
             email_tracking_since,
+            bank_withdrawal_keyword: input.bank_withdrawal_keyword,
             planned_cancel: input.planned_cancel,
             memo: input.memo,
         },
     )
     .await
     .map_err(|err| err.user_message())?;
+    notifications::evaluate_and_notify_best_effort(&app, &state.pool).await;
     Ok(CardDto::from(created))
 }
 
 /// カードの設定を更新する。
 #[tauri::command]
 pub async fn update_card(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     input: UpdateCardArgs,
 ) -> Result<CardDto, String> {
@@ -881,12 +916,14 @@ pub async fn update_card(
             payment_month_offset: input.payment_month_offset,
             last4: input.last4,
             email_tracking_since,
+            bank_withdrawal_keyword: input.bank_withdrawal_keyword,
             planned_cancel: input.planned_cancel,
             memo: input.memo,
         },
     )
     .await
     .map_err(|err| err.user_message())?;
+    notifications::evaluate_and_notify_best_effort(&app, &state.pool).await;
     Ok(CardDto::from(updated))
 }
 
@@ -1593,6 +1630,7 @@ pub async fn preview_bank_csv(
 /// 銀行 CSV を取り込む。
 #[tauri::command]
 pub async fn import_bank_csv(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     file_path: String,
     bank_account_id: Option<i64>,
@@ -1610,6 +1648,7 @@ pub async fn import_bank_csv(
     let result = bank_import::import_bank_csv(&state.pool, account_id, &file_name, &bytes)
         .await
         .map_err(|err| err.user_message())?;
+    notifications::evaluate_and_notify_best_effort(&app, &state.pool).await;
     Ok(BankImportResultDto::from(result))
 }
 
@@ -1705,12 +1744,14 @@ pub async fn list_pending_bank_csv_imports(
 /// 取り込み待ちの銀行 CSV を本取り込みする。
 #[tauri::command]
 pub async fn commit_pending_bank_csv_import(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     pending_import_id: i64,
 ) -> Result<BankImportResultDto, String> {
     let result = bank_import::commit_pending_bank_csv_import(&state.pool, pending_import_id)
         .await
         .map_err(|err| err.user_message())?;
+    notifications::evaluate_and_notify_best_effort(&app, &state.pool).await;
     Ok(BankImportResultDto::from(result))
 }
 
@@ -1838,6 +1879,7 @@ pub async fn estimate_card_csv_already_recorded(
 /// 取り込み待ちのカード明細 CSV を本取り込み(突き合わせ反映)する。
 #[tauri::command]
 pub async fn commit_card_csv_import(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     import_id: i64,
     card_id: i64,
@@ -1845,6 +1887,7 @@ pub async fn commit_card_csv_import(
     let result = card_import::commit_card_csv_import(&state.pool, import_id, card_id)
         .await
         .map_err(|err| err.user_message())?;
+    notifications::evaluate_and_notify_best_effort(&app, &state.pool).await;
     Ok(CardCsvCommitResultDto::from(result))
 }
 
@@ -2508,4 +2551,554 @@ pub async fn update_small_expense_settings(
         .await
         .map_err(|err| err.user_message())?;
     Ok(SmallExpenseSettingsDto::from(settings))
+}
+
+// ============================================================
+// 機能7: 予算・残高の見通し・引き落とし確認・通知コマンド
+// ============================================================
+
+/// 登録済み予算 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetDto {
+    pub id: i64,
+    pub category_id: Option<i64>,
+    pub category_name: String,
+    pub category_color: Option<String>,
+    pub monthly_limit: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<Budget> for BudgetDto {
+    fn from(value: Budget) -> Self {
+        Self {
+            id: value.id,
+            category_id: value.category_id,
+            category_name: value.category_name,
+            category_color: value.category_color,
+            monthly_limit: value.monthly_limit,
+            created_at: format_datetime(value.created_at),
+            updated_at: format_datetime(value.updated_at),
+        }
+    }
+}
+
+/// 予算追加の引数。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateBudgetArgs {
+    pub category_id: Option<i64>,
+    pub monthly_limit: i64,
+}
+
+/// 予算更新の引数。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateBudgetArgs {
+    pub id: i64,
+    pub monthly_limit: i64,
+}
+
+/// 予算進捗の 1 項目 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetProgressItemDto {
+    pub budget_id: i64,
+    pub category_id: Option<i64>,
+    pub category_name: String,
+    pub category_color: Option<String>,
+    pub monthly_limit: i64,
+    pub spent_amount: i64,
+    pub remaining_amount: i64,
+    pub usage_rate: f64,
+    pub status: BudgetUsageStatus,
+}
+
+impl From<BudgetProgressItem> for BudgetProgressItemDto {
+    fn from(value: BudgetProgressItem) -> Self {
+        Self {
+            budget_id: value.budget_id,
+            category_id: value.category_id,
+            category_name: value.category_name,
+            category_color: value.category_color,
+            monthly_limit: value.monthly_limit,
+            spent_amount: value.spent_amount,
+            remaining_amount: value.remaining_amount,
+            usage_rate: value.usage_rate,
+            status: value.status,
+        }
+    }
+}
+
+/// 指定月の予算進捗一覧 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonthlyBudgetProgressDto {
+    pub year: i32,
+    pub month: u32,
+    pub items: Vec<BudgetProgressItemDto>,
+}
+
+impl From<MonthlyBudgetProgress> for MonthlyBudgetProgressDto {
+    fn from(value: MonthlyBudgetProgress) -> Self {
+        Self {
+            year: value.year,
+            month: value.month,
+            items: value
+                .items
+                .into_iter()
+                .map(BudgetProgressItemDto::from)
+                .collect(),
+        }
+    }
+}
+
+/// 残高の見通しイベント DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForecastEventDto {
+    pub date: String,
+    pub scheduled_date: Option<String>,
+    pub is_shifted: bool,
+    pub kind: ForecastEventKind,
+    pub source_id: i64,
+    pub name: String,
+    pub card_id: Option<i64>,
+    pub card_name: Option<String>,
+    pub delta: i64,
+    pub projected_balance: Option<i64>,
+    pub is_shortage: bool,
+    pub installment_number: Option<u32>,
+    pub payment_count: Option<u32>,
+}
+
+impl From<ForecastEvent> for ForecastEventDto {
+    fn from(value: ForecastEvent) -> Self {
+        let is_shifted = value
+            .scheduled_date
+            .is_some_and(|scheduled| scheduled != value.date);
+        Self {
+            date: format_date(value.date),
+            scheduled_date: value.scheduled_date.map(format_date),
+            is_shifted,
+            kind: value.kind,
+            source_id: value.source_id,
+            name: value.name,
+            card_id: value.card_id,
+            card_name: value.card_name,
+            delta: value.delta,
+            projected_balance: value.projected_balance,
+            is_shortage: value.is_shortage,
+            installment_number: value.installment_number,
+            payment_count: value.payment_count,
+        }
+    }
+}
+
+/// 最初の残高不足情報 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BalanceShortageDto {
+    pub date: String,
+    pub payment_kind: UpcomingPaymentKind,
+    pub source_id: i64,
+    pub payment_name: String,
+    pub card_id: Option<i64>,
+    pub payment_amount: i64,
+    pub balance_after: i64,
+    pub shortage_amount: i64,
+}
+
+impl From<BalanceShortage> for BalanceShortageDto {
+    fn from(value: BalanceShortage) -> Self {
+        Self {
+            date: format_date(value.date),
+            payment_kind: value.payment_kind,
+            source_id: value.source_id,
+            payment_name: value.payment_name,
+            card_id: value.card_id,
+            payment_amount: value.payment_amount,
+            balance_after: value.balance_after,
+            shortage_amount: value.shortage_amount,
+        }
+    }
+}
+
+/// 残高の見通し全体 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BalanceForecastDto {
+    pub as_of: String,
+    pub horizon_days: i64,
+    pub end_date: String,
+    pub bank_account_id: i64,
+    pub bank_account_name: String,
+    pub current_balance: Option<i64>,
+    pub balance_on: Option<String>,
+    pub balance_age_days: Option<i64>,
+    pub reliability: BalanceReliability,
+    pub events: Vec<ForecastEventDto>,
+    pub first_shortage: Option<BalanceShortageDto>,
+    pub lowest_balance: Option<i64>,
+    pub ending_balance: Option<i64>,
+}
+
+impl From<BalanceForecast> for BalanceForecastDto {
+    fn from(value: BalanceForecast) -> Self {
+        Self {
+            as_of: format_date(value.as_of),
+            horizon_days: value.horizon_days,
+            end_date: format_date(value.end_date),
+            bank_account_id: value.bank_account_id,
+            bank_account_name: value.bank_account_name,
+            current_balance: value.current_balance,
+            balance_on: value.balance_on.map(format_date),
+            balance_age_days: value.balance_age_days,
+            reliability: value.reliability,
+            events: value
+                .events
+                .into_iter()
+                .map(ForecastEventDto::from)
+                .collect(),
+            first_shortage: value.first_shortage.map(BalanceShortageDto::from),
+            lowest_balance: value.lowest_balance,
+            ending_balance: value.ending_balance,
+        }
+    }
+}
+
+/// 引き落とし確認結果 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WithdrawalCheckItemDto {
+    pub card_id: i64,
+    pub card_name: String,
+    pub keyword: String,
+    pub scheduled_payment_on: String,
+    pub actual_payment_on: String,
+    pub expected_amount: i64,
+    pub needs_review_amount: i64,
+    pub status: WithdrawalCheckStatus,
+    pub actual_amount: Option<i64>,
+    pub actual_transacted_on: Option<String>,
+    pub bank_transaction_id: Option<i64>,
+    pub bank_description: Option<String>,
+}
+
+impl From<WithdrawalCheckItem> for WithdrawalCheckItemDto {
+    fn from(value: WithdrawalCheckItem) -> Self {
+        Self {
+            card_id: value.card_id,
+            card_name: value.card_name,
+            keyword: value.keyword,
+            scheduled_payment_on: format_date(value.scheduled_payment_on),
+            actual_payment_on: format_date(value.actual_payment_on),
+            expected_amount: value.expected_amount,
+            needs_review_amount: value.needs_review_amount,
+            status: value.status,
+            actual_amount: value.actual_amount,
+            actual_transacted_on: value.actual_transacted_on.map(format_date),
+            bank_transaction_id: value.bank_transaction_id,
+            bank_description: value.bank_description,
+        }
+    }
+}
+
+/// 通知 1 件 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertDto {
+    pub id: i64,
+    pub kind: AlertKind,
+    pub severity: AlertSeverity,
+    pub title: String,
+    pub message: String,
+    pub dedupe_key: String,
+    pub related_transaction_id: Option<i64>,
+    pub related_card_id: Option<i64>,
+    pub related_loan_id: Option<i64>,
+    pub created_at: String,
+    pub read_at: Option<String>,
+    pub resolved_at: Option<String>,
+    pub notified_at: Option<String>,
+}
+
+impl From<Alert> for AlertDto {
+    fn from(value: Alert) -> Self {
+        Self {
+            id: value.id,
+            kind: value.kind,
+            severity: value.severity,
+            title: value.title,
+            message: value.message,
+            dedupe_key: value.dedupe_key,
+            related_transaction_id: value.related_transaction_id,
+            related_card_id: value.related_card_id,
+            related_loan_id: value.related_loan_id,
+            created_at: format_datetime(value.created_at),
+            read_at: value.read_at.map(format_datetime),
+            resolved_at: value.resolved_at.map(format_datetime),
+            notified_at: value.notified_at.map(format_datetime),
+        }
+    }
+}
+
+/// 通知評価実行結果 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvaluateAlertsResultDto {
+    pub created_count: usize,
+    pub resolved_count: usize,
+    pub unread_count: i64,
+}
+
+impl From<EvaluateAlertsResult> for EvaluateAlertsResultDto {
+    fn from(value: EvaluateAlertsResult) -> Self {
+        Self {
+            created_count: value.created_alerts.len(),
+            resolved_count: value.resolved_count,
+            unread_count: value.unread_count,
+        }
+    }
+}
+
+/// 通知設定 DTO。
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationSettingsDto {
+    pub os_notifications_enabled: bool,
+    pub include_details: bool,
+}
+
+impl From<NotificationSettings> for NotificationSettingsDto {
+    fn from(value: NotificationSettings) -> Self {
+        Self {
+            os_notifications_enabled: value.os_notifications_enabled,
+            include_details: value.include_details,
+        }
+    }
+}
+
+/// 予算一覧を取得する。
+#[tauri::command]
+pub async fn list_budgets(state: State<'_, AppState>) -> Result<Vec<BudgetDto>, String> {
+    let items = budget::list_budgets(&state.pool)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(items.into_iter().map(BudgetDto::from).collect())
+}
+
+/// 予算を追加する。
+#[tauri::command]
+pub async fn create_budget(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    input: CreateBudgetArgs,
+) -> Result<BudgetDto, String> {
+    let created = budget::create_budget(
+        &state.pool,
+        CreateBudgetInput {
+            category_id: input.category_id,
+            monthly_limit: input.monthly_limit,
+        },
+    )
+    .await
+    .map_err(|err| err.user_message())?;
+    notifications::evaluate_and_notify_best_effort(&app, &state.pool).await;
+    Ok(BudgetDto::from(created))
+}
+
+/// 予算を更新する。
+#[tauri::command]
+pub async fn update_budget(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    input: UpdateBudgetArgs,
+) -> Result<BudgetDto, String> {
+    let updated = budget::update_budget(
+        &state.pool,
+        UpdateBudgetInput {
+            id: input.id,
+            monthly_limit: input.monthly_limit,
+        },
+    )
+    .await
+    .map_err(|err| err.user_message())?;
+    notifications::evaluate_and_notify_best_effort(&app, &state.pool).await;
+    Ok(BudgetDto::from(updated))
+}
+
+/// 予算を削除する。
+#[tauri::command]
+pub async fn delete_budget(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    budget::delete_budget(&state.pool, id)
+        .await
+        .map_err(|err| err.user_message())
+}
+
+/// 指定月の予算ごとの進み具合を取得する。
+#[tauri::command]
+pub async fn get_monthly_budget_progress(
+    state: State<'_, AppState>,
+    year: i32,
+    month: u32,
+) -> Result<MonthlyBudgetProgressDto, String> {
+    let progress = budget::get_monthly_budget_progress(&state.pool, year, month)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(MonthlyBudgetProgressDto::from(progress))
+}
+
+/// 引き落とし前の残高の見通し(既定 60 日)を取得する。
+#[tauri::command]
+pub async fn get_balance_forecast(
+    state: State<'_, AppState>,
+    days: Option<i64>,
+    as_of: Option<String>,
+) -> Result<BalanceForecastDto, String> {
+    let base_date = resolve_as_of_date(as_of.as_deref()).map_err(|err| err.user_message())?;
+    let forecast = forecast::get_balance_forecast(&state.pool, base_date, days)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(BalanceForecastDto::from(forecast))
+}
+
+/// 過去の引き落とし確認結果の一覧を取得する。
+#[tauri::command]
+pub async fn list_withdrawal_checks(
+    state: State<'_, AppState>,
+    as_of: Option<String>,
+) -> Result<Vec<WithdrawalCheckItemDto>, String> {
+    let base_date = resolve_as_of_date(as_of.as_deref()).map_err(|err| err.user_message())?;
+    let items = withdrawal_check::check_withdrawals(&state.pool, base_date)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(items
+        .into_iter()
+        .map(WithdrawalCheckItemDto::from)
+        .collect())
+}
+
+/// カードごとの直近の引き落とし確認結果を取得する。
+#[tauri::command]
+pub async fn list_latest_card_withdrawal_checks(
+    state: State<'_, AppState>,
+    as_of: Option<String>,
+) -> Result<Vec<WithdrawalCheckItemDto>, String> {
+    let base_date = resolve_as_of_date(as_of.as_deref()).map_err(|err| err.user_message())?;
+    let items = withdrawal_check::list_latest_card_withdrawal_checks(&state.pool, base_date)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(items
+        .into_iter()
+        .map(WithdrawalCheckItemDto::from)
+        .collect())
+}
+
+/// 絞り込み条件に従って通知一覧を取得する。
+#[tauri::command]
+pub async fn list_alerts(
+    state: State<'_, AppState>,
+    filter: Option<String>,
+) -> Result<Vec<AlertDto>, String> {
+    let parsed_filter = match filter.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            AlertFilter::parse_input(raw).map_err(|err| err.user_message())?
+        }
+        _ => AlertFilter::All,
+    };
+    let items = alert::list_alerts(&state.pool, parsed_filter)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(items.into_iter().map(AlertDto::from).collect())
+}
+
+/// 未読・未解決の通知件数を取得する。
+#[tauri::command]
+pub async fn count_unread_alerts(state: State<'_, AppState>) -> Result<i64, String> {
+    alert::count_unread_alerts(&state.pool)
+        .await
+        .map_err(|err| err.user_message())
+}
+
+/// 通知を既読にする。
+#[tauri::command]
+pub async fn mark_alert_read(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<AlertDto, String> {
+    let updated = alert::mark_alert_read(&state.pool, id)
+        .await
+        .map_err(|err| err.user_message())?;
+    notifications::emit_alerts_updated(&app, &state.pool).await;
+    Ok(AlertDto::from(updated))
+}
+
+/// 未読・未解決の通知をすべて既読にする。
+#[tauri::command]
+pub async fn mark_all_alerts_read(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    let count = alert::mark_all_alerts_read(&state.pool)
+        .await
+        .map_err(|err| err.user_message())?;
+    notifications::emit_alerts_updated(&app, &state.pool).await;
+    Ok(count)
+}
+
+/// 通知を解決済みにする。
+#[tauri::command]
+pub async fn resolve_alert(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<AlertDto, String> {
+    let updated = alert::resolve_alert(&state.pool, id)
+        .await
+        .map_err(|err| err.user_message())?;
+    notifications::emit_alerts_updated(&app, &state.pool).await;
+    Ok(AlertDto::from(updated))
+}
+
+/// 通知条件を今すぐ評価し、対象の新規通知について OS 通知を送る。
+#[tauri::command]
+pub async fn evaluate_alerts_now(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<EvaluateAlertsResultDto, String> {
+    let result = notifications::evaluate_and_notify(&app, &state.pool).await?;
+    Ok(EvaluateAlertsResultDto::from(result))
+}
+
+/// 通知設定を取得する。
+#[tauri::command]
+pub async fn get_notification_settings(
+    state: State<'_, AppState>,
+) -> Result<NotificationSettingsDto, String> {
+    let settings = alert::get_notification_settings(&state.pool)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(NotificationSettingsDto::from(settings))
+}
+
+/// 通知設定を更新する。
+#[tauri::command]
+pub async fn update_notification_settings(
+    state: State<'_, AppState>,
+    os_notifications_enabled: bool,
+    include_details: bool,
+) -> Result<NotificationSettingsDto, String> {
+    let updated = alert::update_notification_settings(
+        &state.pool,
+        NotificationSettings {
+            os_notifications_enabled,
+            include_details,
+        },
+    )
+    .await
+    .map_err(|err| err.user_message())?;
+    Ok(NotificationSettingsDto::from(updated))
 }

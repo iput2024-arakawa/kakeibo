@@ -921,6 +921,7 @@ mod tests {
                 payment_month_offset: 1,
                 last4: last4.map(ToString::to_string),
                 email_tracking_since,
+                bank_withdrawal_keyword: None,
                 planned_cancel: false,
                 memo: None,
             },

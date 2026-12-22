@@ -1,4 +1,31 @@
 export {
+  countUnreadAlerts,
+  evaluateAlertsNow,
+  getBalanceForecast,
+  getNotificationSettings,
+  listAlerts,
+  listLatestCardWithdrawalChecks,
+  listWithdrawalChecks,
+  markAlertRead,
+  markAllAlertsRead,
+  resolveAlert,
+  updateNotificationSettings,
+  type Alert,
+  type AlertFilter,
+  type AlertKind,
+  type AlertSeverity,
+  type AlertsUpdatedPayload,
+  type BalanceForecast,
+  type BalanceReliability,
+  type BalanceShortage,
+  type EvaluateAlertsResult,
+  type ForecastEvent,
+  type ForecastEventKind,
+  type NotificationSettings,
+  type WithdrawalCheckItem,
+  type WithdrawalCheckStatus,
+} from "./alerts";
+export {
   getCategoryBreakdown,
   getMonthlyBalanceSummary,
   getMonthlyTrend,
@@ -19,6 +46,19 @@ export {
   type SmallExpenseTargetCategory,
 } from "./analytics";
 export { getAppInfo, type AppInfo } from "./app";
+export {
+  createBudget,
+  deleteBudget,
+  getMonthlyBudgetProgress,
+  listBudgets,
+  updateBudget,
+  type Budget,
+  type BudgetProgressItem,
+  type BudgetUsageStatus,
+  type CreateBudgetInput,
+  type MonthlyBudgetProgress,
+  type UpdateBudgetInput,
+} from "./budgets";
 export {
   cancelCardCsvImport,
   commitCardCsvImport,

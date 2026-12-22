@@ -5,6 +5,7 @@ import {
   listCardPresets,
   listCards,
   listCardSummaries,
+  listLatestCardWithdrawalChecks,
   listLoans,
   setCardActive,
   setLoanActive,
@@ -17,6 +18,7 @@ import {
   type CardSummary,
   type LoanKind,
   type LoanWithProgress,
+  type WithdrawalCheckItem,
 } from "../api";
 import {
   formatBillingRuleLabel,
@@ -59,6 +61,7 @@ interface CardFormValues {
   paymentMonthOffset: string;
   last4: string;
   emailTrackingSince: string;
+  bankWithdrawalKeyword: string;
   plannedCancel: boolean;
   memo: string;
 }
@@ -103,6 +106,7 @@ function buildCardFormFromPreset(preset: CardPreset): CardFormValues {
     paymentMonthOffset: String(preset.paymentMonthOffset),
     last4: "",
     emailTrackingSince: "",
+    bankWithdrawalKeyword: preset.defaultBankWithdrawalKeyword ?? "",
     plannedCancel: false,
     memo: "",
   };
@@ -112,6 +116,9 @@ export function CardsPage() {
   const [presets, setPresets] = useState<CardPreset[]>([]);
   const [allCards, setAllCards] = useState<Card[]>([]);
   const [cardSummaries, setCardSummaries] = useState<CardSummary[]>([]);
+  const [latestWithdrawalChecks, setLatestWithdrawalChecks] = useState<
+    WithdrawalCheckItem[]
+  >([]);
   const [showInactiveCards, setShowInactiveCards] = useState<boolean>(false);
 
   const [loans, setLoans] = useState<LoanWithProgress[]>([]);
@@ -133,6 +140,7 @@ export function CardsPage() {
     paymentMonthOffset: "1",
     last4: "",
     emailTrackingSince: "",
+    bankWithdrawalKeyword: "ラクテンカ-ド",
     plannedCancel: false,
     memo: "",
   });
@@ -161,17 +169,19 @@ export function CardsPage() {
     setIsLoading(true);
     setLoadError(null);
     try {
-      const [presetList, cardsList, summariesList, loansList] =
+      const [presetList, cardsList, summariesList, loansList, withdrawalList] =
         await Promise.all([
           listCardPresets(),
           listCards(true),
           listCardSummaries(showInactiveCards),
           listLoans(showInactiveLoans),
+          listLatestCardWithdrawalChecks(),
         ]);
       setPresets(presetList);
       setAllCards(cardsList);
       setCardSummaries(summariesList);
       setLoans(loansList);
+      setLatestWithdrawalChecks(withdrawalList);
     } catch (error: unknown) {
       setLoadError(
         formatErrorMessage(error, "カード・ローン情報の読み込みに失敗しました。"),
@@ -204,6 +214,7 @@ export function CardsPage() {
         paymentMonthOffset: "1",
         last4: "",
         emailTrackingSince: "",
+        bankWithdrawalKeyword: "ラクテンカ-ド",
         plannedCancel: false,
         memo: "",
       });
@@ -223,6 +234,7 @@ export function CardsPage() {
       paymentMonthOffset: String(card.paymentMonthOffset),
       last4: card.last4 ?? "",
       emailTrackingSince: card.emailTrackingSince ?? "",
+      bankWithdrawalKeyword: card.bankWithdrawalKeyword ?? "",
       plannedCancel: card.plannedCancel,
       memo: card.memo ?? "",
     });
@@ -238,9 +250,17 @@ export function CardsPage() {
 
     if (cardFormMode.kind === "create") {
       const presetDefaultNames = new Set(presets.map((p) => p.defaultName));
+      const presetDefaultKeywords = new Set(
+        presets
+          .map((p) => p.defaultBankWithdrawalKeyword ?? "")
+          .filter((k) => k.length > 0),
+      );
       setCardForm((prev) => {
         const shouldReplaceName =
           prev.name.trim().length === 0 || presetDefaultNames.has(prev.name);
+        const shouldReplaceKeyword =
+          prev.bankWithdrawalKeyword.trim().length === 0 ||
+          presetDefaultKeywords.has(prev.bankWithdrawalKeyword);
         return {
           ...prev,
           issuer: nextIssuer,
@@ -249,6 +269,9 @@ export function CardsPage() {
           closingDay: String(preset.closingDay),
           paymentDay: String(preset.paymentDay),
           paymentMonthOffset: String(preset.paymentMonthOffset),
+          bankWithdrawalKeyword: shouldReplaceKeyword
+            ? (preset.defaultBankWithdrawalKeyword ?? "")
+            : prev.bankWithdrawalKeyword,
         };
       });
     } else {
@@ -267,6 +290,7 @@ export function CardsPage() {
       closingDay: String(preset.closingDay),
       paymentDay: String(preset.paymentDay),
       paymentMonthOffset: String(preset.paymentMonthOffset),
+      bankWithdrawalKeyword: preset.defaultBankWithdrawalKeyword ?? "",
     }));
   };
 
@@ -297,6 +321,10 @@ export function CardsPage() {
       emailTrackingSince:
         cardForm.emailTrackingSince.trim().length > 0
           ? cardForm.emailTrackingSince.trim()
+          : null,
+      bankWithdrawalKeyword:
+        cardForm.bankWithdrawalKeyword.trim().length > 0
+          ? cardForm.bankWithdrawalKeyword.trim()
           : null,
       plannedCancel: cardForm.plannedCancel,
       memo: cardForm.memo.trim().length > 0 ? cardForm.memo.trim() : null,
@@ -758,6 +786,32 @@ export function CardsPage() {
               </div>
 
               <div className="form-field form-field-full">
+                <label
+                  className="field-label"
+                  htmlFor="card-bank-withdrawal-keyword"
+                >
+                  ゆうちょの出金の内容に含まれる文字(任意)
+                </label>
+                <input
+                  id="card-bank-withdrawal-keyword"
+                  type="text"
+                  className="text-input"
+                  maxLength={100}
+                  placeholder="例: ラクテンカ-ド / ミツイスミトモカ-ド / ジエ-シ-ビ-"
+                  value={cardForm.bankWithdrawalKeyword}
+                  onChange={(e) =>
+                    setCardForm((prev) => ({
+                      ...prev,
+                      bankWithdrawalKeyword: e.target.value,
+                    }))
+                  }
+                />
+                <span className="field-help">
+                  ゆうちょ明細CSVの出金行と過去の請求額を照らし合わせるための文字です(半角カナ・長音・小書き文字の揺れは自動で吸収します)。
+                </span>
+              </div>
+
+              <div className="form-field form-field-full">
                 <label className="checkbox-inline">
                   <input
                     type="checkbox"
@@ -882,7 +936,56 @@ export function CardsPage() {
                   {card.emailTrackingSince
                     ? ` ・ メール追跡開始: ${card.emailTrackingSince}`
                     : " ・ メール追跡なし"}
+                  {card.bankWithdrawalKeyword
+                    ? ` ・ 引き落とし文字: ${card.bankWithdrawalKeyword}`
+                    : " ・ 引き落とし文字未設定"}
                 </p>
+
+                {(() => {
+                  const check = latestWithdrawalChecks.find(
+                    (c) => c.cardId === card.id,
+                  );
+                  if (!check) {
+                    return null;
+                  }
+                  if (check.status === "MATCHED") {
+                    return (
+                      <div className="withdrawal-check-bar withdrawal-check-matched">
+                        <span className="badge badge-accent">一致</span>
+                        <span>
+                          直近の引き落とし確認 ({check.actualPaymentOn}):{" "}
+                          {formatYen(check.expectedAmount)} 問題なし
+                          {check.actualTransactedOn &&
+                          check.actualTransactedOn !== check.actualPaymentOn
+                            ? ` (実際 ${check.actualTransactedOn})`
+                            : ""}
+                        </span>
+                      </div>
+                    );
+                  }
+                  if (check.status === "AMOUNT_MISMATCH") {
+                    return (
+                      <div className="withdrawal-check-bar withdrawal-check-warning">
+                        <span className="badge badge-warning">金額違い</span>
+                        <span>
+                          直近の引き落とし確認 ({check.actualPaymentOn}): 計算{" "}
+                          {formatYen(check.expectedAmount)} / 実際{" "}
+                          {formatYen(check.actualAmount ?? 0)}
+                        </span>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="withdrawal-check-bar withdrawal-check-warning">
+                      <span className="badge badge-warning">見つからない</span>
+                      <span>
+                        直近の引き落とし確認 ({check.actualPaymentOn}):
+                        引き落としが見つかりません (計算{" "}
+                        {formatYen(check.expectedAmount)})
+                      </span>
+                    </div>
+                  );
+                })()}
 
                 <div className="card-metrics-grid">
                   <div className="card-metric">
@@ -1225,6 +1328,32 @@ export function CardsPage() {
                 </div>
                 <span className="field-help">
                   この日以降の利用で、メールが届いていないCSV明細を「要確認」にします。空欄ならメールでは追っていないカードとして扱います。
+                </span>
+              </div>
+
+              <div className="form-field form-field-full">
+                <label
+                  className="field-label"
+                  htmlFor="card-bank-withdrawal-keyword"
+                >
+                  ゆうちょの出金の内容に含まれる文字(任意)
+                </label>
+                <input
+                  id="card-bank-withdrawal-keyword"
+                  type="text"
+                  className="text-input"
+                  maxLength={100}
+                  placeholder="例: ラクテンカ-ド / ミツイスミトモカ-ド / ジエ-シ-ビ-"
+                  value={cardForm.bankWithdrawalKeyword}
+                  onChange={(e) =>
+                    setCardForm((prev) => ({
+                      ...prev,
+                      bankWithdrawalKeyword: e.target.value,
+                    }))
+                  }
+                />
+                <span className="field-help">
+                  ゆうちょ明細CSVの出金行と過去の請求額を照らし合わせるための文字です(半角カナ・長音・小書き文字の揺れは自動で吸収します)。
                 </span>
               </div>
 

@@ -3,11 +3,14 @@ import { useCallback, useEffect, useState } from "react";
 import {
   countNeedsReviewExpenses,
   countPendingDeposits,
+  countUnreadAlerts,
   getAppInfo,
+  type AlertsUpdatedPayload,
   type AppInfo,
   type CsvDetectedPayload,
   type EmailSyncedPayload,
 } from "./api";
+import { AlertsPage } from "./pages/AlertsPage";
 import { AnalyticsPage } from "./pages/AnalyticsPage";
 import { CardsPage } from "./pages/CardsPage";
 import { HomePage } from "./pages/HomePage";
@@ -25,6 +28,7 @@ type PageId =
   | "home"
   | "transactions"
   | "review"
+  | "alerts"
   | "incomes"
   | "cards"
   | "analytics"
@@ -39,6 +43,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   { id: "home", label: "ホーム" },
   { id: "transactions", label: "明細" },
   { id: "review", label: "要確認" },
+  { id: "alerts", label: "通知" },
   { id: "incomes", label: "収入" },
   { id: "cards", label: "カード" },
   { id: "analytics", label: "分析" },
@@ -57,10 +62,12 @@ export function App() {
   });
   const [pendingDepositCount, setPendingDepositCount] = useState<number>(0);
   const [needsReviewCount, setNeedsReviewCount] = useState<number>(0);
+  const [unreadAlertCount, setUnreadAlertCount] = useState<number>(0);
   const [detectedCsvBanner, setDetectedCsvBanner] =
     useState<CsvDetectedPayload | null>(null);
   const [csvDetectedSeq, setCsvDetectedSeq] = useState<number>(0);
   const [emailSyncedSeq, setEmailSyncedSeq] = useState<number>(0);
+  const [alertsUpdatedSeq, setAlertsUpdatedSeq] = useState<number>(0);
   const [transactionsInitialFilter, setTransactionsInitialFilter] = useState<{
     yearMonth: YearMonth;
     categoryId: number;
@@ -79,6 +86,14 @@ export function App() {
     countNeedsReviewExpenses()
       .then((count) => {
         setNeedsReviewCount(count);
+      })
+      .catch(() => {
+        // ナビゲーションバッジ取得失敗時は既存表示を維持する
+      });
+
+    countUnreadAlerts()
+      .then((count) => {
+        setUnreadAlertCount(count);
       })
       .catch(() => {
         // ナビゲーションバッジ取得失敗時は既存表示を維持する
@@ -120,6 +135,16 @@ export function App() {
       .then((count) => {
         if (!cancelled) {
           setNeedsReviewCount(count);
+        }
+      })
+      .catch(() => {
+        // 初期取得失敗時は 0 のままにする
+      });
+
+    countUnreadAlerts()
+      .then((count) => {
+        if (!cancelled) {
+          setUnreadAlertCount(count);
         }
       })
       .catch(() => {
@@ -193,6 +218,37 @@ export function App() {
     };
   }, [refreshBadgeCounts]);
 
+  // バックエンドからの通知更新イベントを受信して未読バッジと通知一覧を更新する
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+
+    void listen<AlertsUpdatedPayload>("alerts-updated", (event) => {
+      if (disposed) {
+        return;
+      }
+      setUnreadAlertCount(event.payload.unreadCount);
+      setAlertsUpdatedSeq((seq) => seq + 1);
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // イベントリスナー登録失敗時は無視(Tauri 外プレビュー時など)
+      });
+
+    return () => {
+      disposed = true;
+      if (unlisten) {
+        unlisten();
+      }
+    };
+  }, []);
+
   const handleSelectPage = (page: PageId) => {
     if (page !== "transactions") {
       setTransactionsInitialFilter(null);
@@ -231,6 +287,8 @@ export function App() {
                 item.id === "incomes" && pendingDepositCount > 0;
               const showReviewBadge =
                 item.id === "review" && needsReviewCount > 0;
+              const showAlertBadge =
+                item.id === "alerts" && unreadAlertCount > 0;
               return (
                 <li key={item.id}>
                   <button
@@ -246,6 +304,14 @@ export function App() {
                         aria-label={`要確認の明細 ${needsReviewCount}件`}
                       >
                         {needsReviewCount}
+                      </span>
+                    )}
+                    {showAlertBadge && (
+                      <span
+                        className="nav-badge nav-badge-danger"
+                        aria-label={`未読の通知 ${unreadAlertCount}件`}
+                      >
+                        {unreadAlertCount}
                       </span>
                     )}
                     {showIncomeBadge && (
@@ -311,10 +377,13 @@ export function App() {
         {activePage === "home" && (
           <HomePage
             appInfoState={appInfoState}
+            alertsUpdatedSeq={alertsUpdatedSeq}
             onNavigateTransactions={() => handleSelectPage("transactions")}
             onNavigateIncomes={() => handleSelectPage("incomes")}
             onNavigateCards={() => handleSelectPage("cards")}
             onNavigateAnalytics={() => handleSelectPage("analytics")}
+            onNavigateAlerts={() => handleSelectPage("alerts")}
+            onNavigateSettings={() => handleSelectPage("settings")}
             onOpenCategoryTransactions={handleOpenCategoryTransactions}
           />
         )}
@@ -331,6 +400,19 @@ export function App() {
           <ReviewPage
             emailSyncedSeq={emailSyncedSeq}
             onNeedsReviewCountChange={setNeedsReviewCount}
+          />
+        )}
+        {activePage === "alerts" && (
+          <AlertsPage
+            alertsUpdatedSeq={alertsUpdatedSeq}
+            onUnreadCountChange={setUnreadAlertCount}
+            onNavigateHome={() => handleSelectPage("home")}
+            onNavigateTransactions={() => handleSelectPage("transactions")}
+            onNavigateReview={() => handleSelectPage("review")}
+            onNavigateIncomes={() => handleSelectPage("incomes")}
+            onNavigateCards={() => handleSelectPage("cards")}
+            onNavigateAnalytics={() => handleSelectPage("analytics")}
+            onNavigateSettings={() => handleSelectPage("settings")}
           />
         )}
         {activePage === "incomes" && (

@@ -1799,3 +1799,348 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+/* ============================================================
+   機能7: 予算進捗・残高の見通し・引き落とし確認・通知
+   ============================================================ */
+
+.severity-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.severity-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.severity-badge-critical {
+  background-color: var(--bg-danger-subtle);
+  color: var(--text-error);
+  border: 1px solid var(--border-danger);
+}
+
+.severity-badge-warning {
+  background-color: var(--bg-warning-subtle);
+  color: var(--text-warning);
+  border: 1px solid var(--border-warning);
+}
+
+.severity-badge-info {
+  background-color: var(--bg-info-subtle);
+  color: var(--text-accent);
+  border: 1px solid var(--border-subtle);
+}
+
+.home-critical-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-danger-subtle);
+  border: 1px solid var(--border-danger);
+  color: var(--text-primary);
+}
+
+.home-critical-banner-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.home-critical-banner-text {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.budget-progress-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.budget-progress-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.budget-progress-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.budget-progress-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.budget-progress-name {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.budget-progress-numbers {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.budget-progress-ratio {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.budget-progress-remaining {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.budget-progress-remaining.is-exceeded {
+  color: var(--text-error);
+  font-weight: 600;
+}
+
+.budget-bar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.budget-bar-svg {
+  width: 100%;
+  height: 14px;
+  display: block;
+}
+
+.budget-bar-track {
+  fill: var(--bg-subtle);
+}
+
+.budget-bar-fill-normal {
+  fill: var(--accent);
+}
+
+.budget-bar-fill-warning {
+  fill: var(--text-warning);
+}
+
+.budget-bar-fill-exceeded {
+  fill: var(--danger);
+}
+
+.budget-bar-tick {
+  stroke-width: 1.4;
+}
+
+.budget-bar-tick-80 {
+  stroke: var(--text-warning);
+  stroke-dasharray: 2 1.5;
+}
+
+.budget-bar-tick-100 {
+  stroke: var(--text-secondary);
+}
+
+.budget-bar-scale {
+  position: relative;
+  height: 14px;
+  font-size: 10px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.budget-bar-scale-0 {
+  position: absolute;
+  left: 0;
+}
+
+.budget-bar-scale-80 {
+  position: absolute;
+  left: 80%;
+  transform: translateX(-50%);
+}
+
+.budget-bar-scale-100 {
+  position: absolute;
+  right: 0;
+}
+
+.forecast-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.warning-banner {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-warning-subtle);
+  border: 1px solid var(--border-warning);
+  color: var(--text-warning);
+  font-size: 13px;
+}
+
+.forecast-shortage-alert {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-danger-subtle);
+  border: 1px solid var(--border-danger);
+  color: var(--text-error);
+  font-size: 13px;
+}
+
+.forecast-row-shortage {
+  background-color: var(--bg-danger-subtle);
+}
+
+.forecast-balance-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.alert-filter-tabs {
+  margin-bottom: 14px;
+}
+
+.alert-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.alert-item {
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.alert-item-critical {
+  border-color: var(--border-danger);
+  background-color: var(--bg-danger-subtle);
+}
+
+.alert-item-warning {
+  border-color: var(--border-warning);
+  background-color: var(--bg-warning-subtle);
+}
+
+.alert-item-info {
+  border-color: var(--border-subtle);
+  background-color: var(--bg-subtle);
+}
+
+.alert-item.is-resolved {
+  opacity: 0.72;
+  background-color: var(--bg-surface);
+}
+
+.alert-item-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.alert-item-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.alert-item-time {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.alert-item-title {
+  margin: 2px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.alert-item-message {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.budget-settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.budget-edit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.budget-inline-input {
+  width: 140px;
+}
+
+.withdrawal-check-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+}
+
+.withdrawal-check-matched {
+  background-color: var(--bg-info-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.withdrawal-check-warning {
+  background-color: var(--bg-warning-subtle);
+  border: 1px solid var(--border-warning);
+  color: var(--text-warning);
+}

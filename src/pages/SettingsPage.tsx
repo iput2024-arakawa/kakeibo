@@ -2,22 +2,29 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   connectGmail,
+  createBudget,
   createCategory,
+  deleteBudget,
   disconnectGmail,
   getGmailStatus,
   getGmailSyncState,
+  getNotificationSettings,
   getSmallExpenseSettings,
   getWatchSettings,
+  listBudgets,
   listCategories,
   listFailedEmailMessages,
   reorderCategories,
   saveGmailCredentials,
   setCategoryActive,
   syncGmailNow,
+  updateBudget,
   updateCategory,
   updateGmailSyncStartOn,
+  updateNotificationSettings,
   updateSmallExpenseSettings,
   updateWatchSettings,
+  type Budget,
   type Category,
   type CategoryKind,
   type EmailSyncState,
@@ -35,6 +42,7 @@ import {
   formatCardIssuer,
   formatDateTimeJst,
   formatErrorMessage,
+  formatYen,
 } from "../utils/format";
 
 interface SettingsPageProps {
@@ -89,6 +97,27 @@ export function SettingsPage({ emailSyncedSeq }: SettingsPageProps) {
 
   // 並べ替え・有効無効切替の操作中フラグ
   const [isMutatingRow, setIsMutatingRow] = useState<boolean>(false);
+
+  // 予算設定
+  const [budgets, setBudgets] = useState<Budget[]>([]);
+  const [budgetLoading, setBudgetLoading] = useState<boolean>(true);
+  const [budgetTargetInput, setBudgetTargetInput] = useState<string>("OVERALL");
+  const [budgetLimitInput, setBudgetLimitInput] = useState<string>("");
+  const [budgetCreating, setBudgetCreating] = useState<boolean>(false);
+  const [editingBudgetId, setEditingBudgetId] = useState<number | null>(null);
+  const [editBudgetLimitInput, setEditBudgetLimitInput] = useState<string>("");
+  const [budgetMutating, setBudgetMutating] = useState<boolean>(false);
+  const [budgetError, setBudgetError] = useState<string | null>(null);
+  const [budgetNotice, setBudgetNotice] = useState<string | null>(null);
+
+  // 通知設定
+  const [osNotifyEnabled, setOsNotifyEnabled] = useState<boolean>(true);
+  const [notifyIncludeDetails, setNotifyIncludeDetails] =
+    useState<boolean>(false);
+  const [notifyLoading, setNotifyLoading] = useState<boolean>(true);
+  const [notifySaving, setNotifySaving] = useState<boolean>(false);
+  const [notifyError, setNotifyError] = useState<string | null>(null);
+  const [notifyNotice, setNotifyNotice] = useState<string | null>(null);
 
   // CSV フォルダ監視設定
   const [watchSettings, setWatchSettings] = useState<WatchSettings | null>(
@@ -340,6 +369,176 @@ export function SettingsPage({ emailSyncedSeq }: SettingsPageProps) {
     void loadSmallExpenseSettings();
   }, [loadSmallExpenseSettings]);
 
+  const loadBudgets = useCallback(async () => {
+    setBudgetLoading(true);
+    setBudgetError(null);
+    try {
+      const items = await listBudgets();
+      setBudgets(items);
+    } catch (error: unknown) {
+      setBudgetError(
+        formatErrorMessage(error, "予算設定の読み込みに失敗しました。"),
+      );
+    } finally {
+      setBudgetLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadBudgets();
+  }, [loadBudgets]);
+
+  // 予算追加後などに選択中の対象が追加済みになったら、残りの先頭候補へ切り替える
+  useEffect(() => {
+    const hasOverall = budgets.some((b) => b.categoryId === null);
+    const usedIds = new Set(
+      budgets.map((b) => b.categoryId).filter((id): id is number => id !== null),
+    );
+    const availableCats = expenseCategoriesForSmall.filter(
+      (c) => c.isActive && !usedIds.has(c.id),
+    );
+    if (budgetTargetInput === "OVERALL" && hasOverall) {
+      if (availableCats.length > 0) {
+        setBudgetTargetInput(String(availableCats[0].id));
+      }
+    } else if (budgetTargetInput !== "OVERALL") {
+      const selectedId = Number(budgetTargetInput);
+      if (!availableCats.some((c) => c.id === selectedId)) {
+        if (!hasOverall) {
+          setBudgetTargetInput("OVERALL");
+        } else if (availableCats.length > 0) {
+          setBudgetTargetInput(String(availableCats[0].id));
+        }
+      }
+    }
+  }, [budgets, expenseCategoriesForSmall, budgetTargetInput]);
+
+  const loadNotificationSettings = useCallback(async () => {
+    setNotifyLoading(true);
+    setNotifyError(null);
+    try {
+      const settings = await getNotificationSettings();
+      setOsNotifyEnabled(settings.osNotificationsEnabled);
+      setNotifyIncludeDetails(settings.includeDetails);
+    } catch (error: unknown) {
+      setNotifyError(
+        formatErrorMessage(error, "通知設定の読み込みに失敗しました。"),
+      );
+    } finally {
+      setNotifyLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadNotificationSettings();
+  }, [loadNotificationSettings]);
+
+  const parseBudgetAmount = (raw: string): number | null => {
+    const cleaned = raw.trim().replaceAll(",", "");
+    if (!/^\d+$/.test(cleaned)) {
+      return null;
+    }
+    const parsed = Number(cleaned);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 100_000_000) {
+      return null;
+    }
+    return parsed;
+  };
+
+  const handleCreateBudget = async (event: FormEvent) => {
+    event.preventDefault();
+    setBudgetError(null);
+    setBudgetNotice(null);
+
+    const amount = parseBudgetAmount(budgetLimitInput);
+    if (amount === null) {
+      setBudgetError("予算額は 1〜100,000,000 円の整数で入力してください。");
+      return;
+    }
+
+    const categoryId =
+      budgetTargetInput === "OVERALL" ? null : Number(budgetTargetInput);
+
+    setBudgetCreating(true);
+    try {
+      await createBudget({ categoryId, monthlyLimit: amount });
+      setBudgetLimitInput("");
+      await loadBudgets();
+      setBudgetNotice("予算を追加しました。");
+    } catch (error: unknown) {
+      setBudgetError(formatErrorMessage(error, "予算の追加に失敗しました。"));
+    } finally {
+      setBudgetCreating(false);
+    }
+  };
+
+  const handleSaveEditBudget = async (event: FormEvent) => {
+    event.preventDefault();
+    if (editingBudgetId === null) {
+      return;
+    }
+    setBudgetError(null);
+    setBudgetNotice(null);
+
+    const amount = parseBudgetAmount(editBudgetLimitInput);
+    if (amount === null) {
+      setBudgetError("予算額は 1〜100,000,000 円の整数で入力してください。");
+      return;
+    }
+
+    setBudgetMutating(true);
+    try {
+      await updateBudget({ id: editingBudgetId, monthlyLimit: amount });
+      setEditingBudgetId(null);
+      await loadBudgets();
+      setBudgetNotice("予算を変更しました。");
+    } catch (error: unknown) {
+      setBudgetError(formatErrorMessage(error, "予算の変更に失敗しました。"));
+    } finally {
+      setBudgetMutating(false);
+    }
+  };
+
+  const handleDeleteBudget = async (id: number) => {
+    setBudgetError(null);
+    setBudgetNotice(null);
+    setBudgetMutating(true);
+    try {
+      await deleteBudget(id);
+      if (editingBudgetId === id) {
+        setEditingBudgetId(null);
+      }
+      await loadBudgets();
+      setBudgetNotice("予算を削除しました。");
+    } catch (error: unknown) {
+      setBudgetError(formatErrorMessage(error, "予算の削除に失敗しました。"));
+    } finally {
+      setBudgetMutating(false);
+    }
+  };
+
+  const handleSaveNotificationSettings = async (event: FormEvent) => {
+    event.preventDefault();
+    setNotifyError(null);
+    setNotifyNotice(null);
+    setNotifySaving(true);
+    try {
+      const updated = await updateNotificationSettings(
+        osNotifyEnabled,
+        notifyIncludeDetails,
+      );
+      setOsNotifyEnabled(updated.osNotificationsEnabled);
+      setNotifyIncludeDetails(updated.includeDetails);
+      setNotifyNotice("通知設定を保存しました。");
+    } catch (error: unknown) {
+      setNotifyError(
+        formatErrorMessage(error, "通知設定の保存に失敗しました。"),
+      );
+    } finally {
+      setNotifySaving(false);
+    }
+  };
+
   const handleToggleSmallCategory = (categoryId: number) => {
     setSmallNotice(null);
     setSmallCategoryIds((prev) =>
@@ -586,8 +785,289 @@ export function SettingsPage({ emailSyncedSeq }: SettingsPageProps) {
     }
   };
 
+  const configuredOverallBudget = budgets.some((b) => b.categoryId === null);
+  const configuredBudgetCategoryIds = new Set(
+    budgets.map((b) => b.categoryId).filter((id): id is number => id !== null),
+  );
+  const availableBudgetCategories = expenseCategoriesForSmall.filter(
+    (c) => c.isActive && !configuredBudgetCategoryIds.has(c.id),
+  );
+
   return (
     <div className="page-stack">
+      <section className="panel" aria-label="予算の設定">
+        <div className="panel-header-row">
+          <div>
+            <h2 className="panel-title">予算の設定</h2>
+            <p className="muted-text section-subnote">
+              支出全体と支出カテゴリごとの月間予算を設定します。80%・100%を超えると「通知」でお知らせします。
+            </p>
+          </div>
+        </div>
+
+        {budgetLoading ? (
+          <p className="muted-text">読み込み中...</p>
+        ) : (
+          <div className="budget-settings-stack">
+            <form
+              className="embedded-form"
+              onSubmit={handleCreateBudget}
+              noValidate
+            >
+              <h3 className="sub-title">予算を追加</h3>
+              <div className="form-grid">
+                <div className="form-field">
+                  <label className="field-label" htmlFor="budget-target">
+                    対象 <span className="required-mark">*</span>
+                  </label>
+                  <select
+                    id="budget-target"
+                    className="select-input"
+                    value={budgetTargetInput}
+                    onChange={(e) => setBudgetTargetInput(e.target.value)}
+                  >
+                    {!configuredOverallBudget && (
+                      <option value="OVERALL">支出全体</option>
+                    )}
+                    {availableBudgetCategories.map((cat) => (
+                      <option key={cat.id} value={String(cat.id)}>
+                        {cat.name}
+                      </option>
+                    ))}
+                    {configuredOverallBudget &&
+                      availableBudgetCategories.length === 0 && (
+                        <option value="OVERALL" disabled>
+                          追加できる対象がありません
+                        </option>
+                      )}
+                  </select>
+                </div>
+
+                <div className="form-field">
+                  <label className="field-label" htmlFor="budget-limit">
+                    月間予算額(円) <span className="required-mark">*</span>
+                  </label>
+                  <input
+                    id="budget-limit"
+                    type="text"
+                    inputMode="numeric"
+                    className="text-input numeric-input"
+                    placeholder="例: 40000"
+                    value={budgetLimitInput}
+                    onChange={(e) => {
+                      setBudgetNotice(null);
+                      setBudgetLimitInput(e.target.value);
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="form-actions">
+                <button
+                  type="submit"
+                  className="button button-primary"
+                  disabled={
+                    budgetCreating ||
+                    (configuredOverallBudget &&
+                      availableBudgetCategories.length === 0)
+                  }
+                >
+                  {budgetCreating ? "追加中..." : "予算を追加"}
+                </button>
+              </div>
+            </form>
+
+            {budgetError && (
+              <p className="error-text form-error" role="alert">
+                {budgetError}
+              </p>
+            )}
+            {budgetNotice && (
+              <p className="info-banner watch-notice" role="status">
+                {budgetNotice}
+              </p>
+            )}
+
+            {budgets.length === 0 ? (
+              <p className="muted-text">設定されている予算はまだありません。</p>
+            ) : (
+              <ul className="category-list">
+                {budgets.map((budget) => {
+                  const isEditing = editingBudgetId === budget.id;
+                  return (
+                    <li key={budget.id} className="category-item">
+                      {isEditing ? (
+                        <form
+                          className="budget-edit-row"
+                          onSubmit={handleSaveEditBudget}
+                          noValidate
+                        >
+                          <div className="category-row-main">
+                            {budget.categoryColor && (
+                              <ColorDot color={budget.categoryColor} size="md" />
+                            )}
+                            <span className="category-item-name">
+                              {budget.categoryName}
+                            </span>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              aria-label={`${budget.categoryName}の月間予算額`}
+                              className="text-input numeric-input budget-inline-input"
+                              value={editBudgetLimitInput}
+                              onChange={(e) =>
+                                setEditBudgetLimitInput(e.target.value)
+                              }
+                            />
+                            <span className="muted-text">円 / 月</span>
+                          </div>
+                          <div className="row-actions">
+                            <button
+                              type="submit"
+                              className="button button-small button-primary"
+                              disabled={budgetMutating}
+                            >
+                              保存
+                            </button>
+                            <button
+                              type="button"
+                              className="button button-small button-secondary"
+                              disabled={budgetMutating}
+                              onClick={() => setEditingBudgetId(null)}
+                            >
+                              キャンセル
+                            </button>
+                          </div>
+                        </form>
+                      ) : (
+                        <div className="category-row">
+                          <div className="category-row-main">
+                            {budget.categoryColor && (
+                              <ColorDot color={budget.categoryColor} size="md" />
+                            )}
+                            <span className="category-item-name">
+                              {budget.categoryName}
+                            </span>
+                            {budget.categoryId === null && (
+                              <span className="badge badge-neutral">全体</span>
+                            )}
+                          </div>
+                          <div className="row-actions">
+                            <span className="amount-cell">
+                              {formatYen(budget.monthlyLimit)} / 月
+                            </span>
+                            <button
+                              type="button"
+                              className="button button-small button-secondary"
+                              disabled={budgetMutating}
+                              onClick={() => {
+                                setBudgetError(null);
+                                setBudgetNotice(null);
+                                setEditingBudgetId(budget.id);
+                                setEditBudgetLimitInput(
+                                  String(budget.monthlyLimit),
+                                );
+                              }}
+                            >
+                              変更
+                            </button>
+                            <button
+                              type="button"
+                              className="button button-small button-danger-outline"
+                              disabled={budgetMutating}
+                              onClick={() => void handleDeleteBudget(budget.id)}
+                            >
+                              削除
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
+      </section>
+
+      <section className="panel" aria-label="通知の設定">
+        <div className="panel-header-row">
+          <div>
+            <h2 className="panel-title">通知の設定</h2>
+            <p className="muted-text section-subnote">
+              重要な通知(要確認の利用・残高不足・予算超過・3日以内の引き落としなど)を macOS の通知で受け取るかどうかを設定します。
+            </p>
+          </div>
+        </div>
+
+        {notifyLoading ? (
+          <p className="muted-text">読み込み中...</p>
+        ) : (
+          <form
+            className="watch-settings-form"
+            onSubmit={handleSaveNotificationSettings}
+            noValidate
+          >
+            <div className="form-field">
+              <label className="checkbox-inline">
+                <input
+                  type="checkbox"
+                  checked={osNotifyEnabled}
+                  onChange={(e) => {
+                    setNotifyNotice(null);
+                    setOsNotifyEnabled(e.target.checked);
+                  }}
+                />
+                <span>OSの通知を出す</span>
+              </label>
+              <span className="field-help">
+                macOS で通知が許可されていない場合でも、アプリ内の「通知」画面はそのまま利用できます。
+              </span>
+            </div>
+
+            <div className="form-field">
+              <label className="checkbox-inline">
+                <input
+                  type="checkbox"
+                  checked={notifyIncludeDetails}
+                  disabled={!osNotifyEnabled}
+                  onChange={(e) => {
+                    setNotifyNotice(null);
+                    setNotifyIncludeDetails(e.target.checked);
+                  }}
+                />
+                <span>通知に金額や店名を出す</span>
+              </label>
+              <span className="field-help">
+                既定はオフです。オフのときはロック画面や画面共有で見えないよう、「家計簿: 要確認の利用があります」のように中身を伏せて通知します。
+              </span>
+            </div>
+
+            {notifyError && (
+              <p className="error-text form-error" role="alert">
+                {notifyError}
+              </p>
+            )}
+            {notifyNotice && (
+              <p className="info-banner watch-notice" role="status">
+                {notifyNotice}
+              </p>
+            )}
+
+            <div className="form-actions">
+              <button
+                type="submit"
+                className="button button-primary"
+                disabled={notifySaving}
+              >
+                {notifySaving ? "保存中..." : "通知設定を保存"}
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
+
       <section className="panel" aria-label="Gmail 連携">
         <div className="panel-header-row">
           <div>

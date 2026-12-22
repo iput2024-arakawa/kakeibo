@@ -4,6 +4,7 @@
 
 mod commands;
 mod gmail;
+mod notifications;
 mod watcher;
 
 use std::sync::Arc;
@@ -12,6 +13,7 @@ use sqlx::SqlitePool;
 use tauri::Manager;
 
 use crate::gmail::{spawn_periodic_email_sync, GmailManager};
+use crate::notifications::spawn_periodic_alert_evaluation;
 use crate::watcher::FolderWatcherManager;
 
 /// アプリ全体で共有する状態。
@@ -25,6 +27,7 @@ pub struct AppState {
 pub fn run() -> Result<(), tauri::Error> {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
@@ -50,6 +53,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 GmailManager::new().map_err(|msg| -> Box<dyn std::error::Error> { msg.into() })?,
             );
             spawn_periodic_email_sync(app.handle().clone(), pool.clone(), Arc::clone(&gmail));
+            spawn_periodic_alert_evaluation(app.handle().clone(), pool.clone());
 
             app.manage(AppState {
                 pool,
@@ -128,6 +132,22 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::get_small_expense_summary,
             commands::get_small_expense_settings,
             commands::update_small_expense_settings,
+            commands::list_budgets,
+            commands::create_budget,
+            commands::update_budget,
+            commands::delete_budget,
+            commands::get_monthly_budget_progress,
+            commands::get_balance_forecast,
+            commands::list_withdrawal_checks,
+            commands::list_latest_card_withdrawal_checks,
+            commands::list_alerts,
+            commands::count_unread_alerts,
+            commands::mark_alert_read,
+            commands::mark_all_alerts_read,
+            commands::resolve_alert,
+            commands::evaluate_alerts_now,
+            commands::get_notification_settings,
+            commands::update_notification_settings,
         ])
         .run(tauri::generate_context!())
 }

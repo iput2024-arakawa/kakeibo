@@ -10,6 +10,8 @@ use crate::time::{format_date, format_datetime, now_jst, parse_date_db, parse_da
 
 /// カード名の最大文字数。
 pub const MAX_CARD_NAME_LEN: usize = 100;
+/// 引き落とし照合キーワードの最大文字数。
+pub const MAX_BANK_WITHDRAWAL_KEYWORD_LEN: usize = 100;
 /// メモの最大文字数。
 pub const MAX_CARD_MEMO_LEN: usize = 500;
 
@@ -123,6 +125,8 @@ pub struct CardPreset {
     pub closing_day: u32,
     pub payment_day: u32,
     pub payment_month_offset: u32,
+    /// ゆうちょ銀行の出金内容に含まれる文字の初期候補(実物未確認)。
+    pub default_bank_withdrawal_keyword: Option<&'static str>,
 }
 
 /// 指定したカード会社の初期値プリセットを返す。
@@ -135,6 +139,7 @@ pub const fn card_preset(issuer: CardIssuer) -> CardPreset {
             closing_day: END_OF_MONTH_DAY,
             payment_day: 27,
             payment_month_offset: 1,
+            default_bank_withdrawal_keyword: Some("ラクテンカ-ド"),
         },
         CardIssuer::AmazonMastercard => CardPreset {
             issuer,
@@ -143,6 +148,7 @@ pub const fn card_preset(issuer: CardIssuer) -> CardPreset {
             closing_day: END_OF_MONTH_DAY,
             payment_day: 26,
             payment_month_offset: 1,
+            default_bank_withdrawal_keyword: Some("ミツイスミトモカ-ド"),
         },
         CardIssuer::Jcb => CardPreset {
             issuer,
@@ -151,6 +157,7 @@ pub const fn card_preset(issuer: CardIssuer) -> CardPreset {
             closing_day: 15,
             payment_day: 10,
             payment_month_offset: 1,
+            default_bank_withdrawal_keyword: Some("ジエ-シ-ビ-"),
         },
         CardIssuer::Paidy => CardPreset {
             issuer,
@@ -159,6 +166,7 @@ pub const fn card_preset(issuer: CardIssuer) -> CardPreset {
             closing_day: END_OF_MONTH_DAY,
             payment_day: 27,
             payment_month_offset: 1,
+            default_bank_withdrawal_keyword: Some("ペイデイ"),
         },
         CardIssuer::Orico => CardPreset {
             issuer,
@@ -167,6 +175,7 @@ pub const fn card_preset(issuer: CardIssuer) -> CardPreset {
             closing_day: END_OF_MONTH_DAY,
             payment_day: 27,
             payment_month_offset: 1,
+            default_bank_withdrawal_keyword: Some("オリコ"),
         },
         CardIssuer::Other => CardPreset {
             issuer,
@@ -175,6 +184,7 @@ pub const fn card_preset(issuer: CardIssuer) -> CardPreset {
             closing_day: END_OF_MONTH_DAY,
             payment_day: 27,
             payment_month_offset: 1,
+            default_bank_withdrawal_keyword: None,
         },
     }
 }
@@ -203,6 +213,7 @@ pub struct Card {
     pub payment_month_offset: u32,
     pub last4: Option<String>,
     pub email_tracking_since: Option<NaiveDate>,
+    pub bank_withdrawal_keyword: Option<String>,
     pub is_active: bool,
     pub planned_cancel: bool,
     pub memo: Option<String>,
@@ -232,6 +243,7 @@ pub struct CreateCardInput {
     pub payment_month_offset: u32,
     pub last4: Option<String>,
     pub email_tracking_since: Option<NaiveDate>,
+    pub bank_withdrawal_keyword: Option<String>,
     pub planned_cancel: bool,
     pub memo: Option<String>,
 }
@@ -248,6 +260,7 @@ pub struct UpdateCardInput {
     pub payment_month_offset: u32,
     pub last4: Option<String>,
     pub email_tracking_since: Option<NaiveDate>,
+    pub bank_withdrawal_keyword: Option<String>,
     pub planned_cancel: bool,
     pub memo: Option<String>,
 }
@@ -263,6 +276,7 @@ struct CardRow {
     payment_month_offset: i64,
     last4: Option<String>,
     email_tracking_since: Option<String>,
+    bank_withdrawal_keyword: Option<String>,
     is_active: i64,
     planned_cancel: i64,
     memo: Option<String>,
@@ -296,6 +310,7 @@ impl TryFrom<CardRow> for Card {
             payment_month_offset,
             last4: row.last4,
             email_tracking_since,
+            bank_withdrawal_keyword: row.bank_withdrawal_keyword,
             is_active: row.is_active != 0,
             planned_cancel: row.planned_cancel != 0,
             memo: row.memo,
@@ -311,6 +326,7 @@ struct ValidatedCardFields {
     payment_day: i64,
     payment_month_offset: i64,
     last4: Option<String>,
+    bank_withdrawal_keyword: Option<String>,
     memo: Option<String>,
 }
 
@@ -320,6 +336,7 @@ fn validate_card_fields(
     payment_day: u32,
     payment_month_offset: u32,
     last4: Option<&str>,
+    bank_withdrawal_keyword: Option<&str>,
     memo: Option<&str>,
 ) -> Result<ValidatedCardFields> {
     let trimmed_name = name.trim();
@@ -357,6 +374,22 @@ fn validate_card_fields(
         None => None,
     };
 
+    let normalized_keyword = match bank_withdrawal_keyword {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.chars().count() > MAX_BANK_WITHDRAWAL_KEYWORD_LEN {
+                return Err(KakeiboError::Validation(format!(
+                    "引き落とし確認キーワードは {MAX_BANK_WITHDRAWAL_KEYWORD_LEN} 文字以内で入力してください。"
+                )));
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => None,
+    };
+
     let normalized_memo = match memo {
         Some(raw) => {
             let trimmed = raw.trim();
@@ -379,13 +412,15 @@ fn validate_card_fields(
         payment_day: i64::from(payment_day),
         payment_month_offset: i64::from(payment_month_offset),
         last4: normalized_last4,
+        bank_withdrawal_keyword: normalized_keyword,
         memo: normalized_memo,
     })
 }
 
 const SELECT_CARD_COLUMNS: &str = "SELECT \
     id, name, issuer, kind, closing_day, payment_day, payment_month_offset, \
-    last4, email_tracking_since, is_active, planned_cancel, memo, created_at, updated_at \
+    last4, email_tracking_since, bank_withdrawal_keyword, is_active, planned_cancel, \
+    memo, created_at, updated_at \
 FROM cards";
 
 /// ID でカードを 1 件取得する。
@@ -416,6 +451,7 @@ pub async fn create_card(pool: &SqlitePool, input: CreateCardInput) -> Result<Ca
         input.payment_day,
         input.payment_month_offset,
         input.last4.as_deref(),
+        input.bank_withdrawal_keyword.as_deref(),
         input.memo.as_deref(),
     )?;
 
@@ -426,8 +462,9 @@ pub async fn create_card(pool: &SqlitePool, input: CreateCardInput) -> Result<Ca
     let result = sqlx::query(
         "INSERT INTO cards (\
             name, issuer, kind, closing_day, payment_day, payment_month_offset, \
-            last4, email_tracking_since, is_active, planned_cancel, memo, created_at, updated_at\
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
+            last4, email_tracking_since, bank_withdrawal_keyword, is_active, planned_cancel, \
+            memo, created_at, updated_at\
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
     )
     .bind(&validated.name)
     .bind(input.issuer.as_str())
@@ -437,6 +474,7 @@ pub async fn create_card(pool: &SqlitePool, input: CreateCardInput) -> Result<Ca
     .bind(validated.payment_month_offset)
     .bind(&validated.last4)
     .bind(&email_tracking_since)
+    .bind(&validated.bank_withdrawal_keyword)
     .bind(planned_cancel)
     .bind(&validated.memo)
     .bind(&now)
@@ -456,6 +494,7 @@ pub async fn update_card(pool: &SqlitePool, input: UpdateCardInput) -> Result<Ca
         input.payment_day,
         input.payment_month_offset,
         input.last4.as_deref(),
+        input.bank_withdrawal_keyword.as_deref(),
         input.memo.as_deref(),
     )?;
 
@@ -467,7 +506,7 @@ pub async fn update_card(pool: &SqlitePool, input: UpdateCardInput) -> Result<Ca
         "UPDATE cards \
          SET name = ?, issuer = ?, kind = ?, closing_day = ?, payment_day = ?, \
              payment_month_offset = ?, last4 = ?, email_tracking_since = ?, \
-             planned_cancel = ?, memo = ?, updated_at = ? \
+             bank_withdrawal_keyword = ?, planned_cancel = ?, memo = ?, updated_at = ? \
          WHERE id = ?",
     )
     .bind(&validated.name)
@@ -478,6 +517,7 @@ pub async fn update_card(pool: &SqlitePool, input: UpdateCardInput) -> Result<Ca
     .bind(validated.payment_month_offset)
     .bind(&validated.last4)
     .bind(&email_tracking_since)
+    .bind(&validated.bank_withdrawal_keyword)
     .bind(planned_cancel)
     .bind(&validated.memo)
     .bind(&now)
@@ -516,27 +556,43 @@ mod tests {
         assert_eq!(rakuten.closing_day, 31);
         assert_eq!(rakuten.payment_day, 27);
         assert_eq!(rakuten.payment_month_offset, 1);
+        assert_eq!(
+            rakuten.default_bank_withdrawal_keyword,
+            Some("ラクテンカ-ド")
+        );
 
         let amazon = card_preset(CardIssuer::AmazonMastercard);
         assert_eq!(amazon.kind, CardKind::Credit);
         assert_eq!(amazon.closing_day, 31);
         assert_eq!(amazon.payment_day, 26);
         assert_eq!(amazon.payment_month_offset, 1);
+        assert_eq!(
+            amazon.default_bank_withdrawal_keyword,
+            Some("ミツイスミトモカ-ド")
+        );
 
         let jcb = card_preset(CardIssuer::Jcb);
         assert_eq!(jcb.kind, CardKind::Credit);
         assert_eq!(jcb.closing_day, 15);
         assert_eq!(jcb.payment_day, 10);
         assert_eq!(jcb.payment_month_offset, 1);
+        assert_eq!(jcb.default_bank_withdrawal_keyword, Some("ジエ-シ-ビ-"));
 
         let paidy = card_preset(CardIssuer::Paidy);
         assert_eq!(paidy.kind, CardKind::Bnpl);
         assert_eq!(paidy.closing_day, 31);
         assert_eq!(paidy.payment_day, 27);
         assert_eq!(paidy.payment_month_offset, 1);
+        assert_eq!(paidy.default_bank_withdrawal_keyword, Some("ペイデイ"));
 
         let orico = card_preset(CardIssuer::Orico);
         assert_eq!(orico.kind, CardKind::Loan);
+        assert_eq!(orico.default_bank_withdrawal_keyword, Some("オリコ"));
+
+        assert_eq!(
+            card_preset(CardIssuer::Other).default_bank_withdrawal_keyword,
+            None
+        );
 
         assert_eq!(list_card_presets().len(), 6);
     }
@@ -558,6 +614,7 @@ mod tests {
                 email_tracking_since: Some(
                     NaiveDate::from_ymd_opt(2026, 12, 1).expect("有効な日付"),
                 ),
+                bank_withdrawal_keyword: Some("  ラクテンカ-ド  ".to_string()),
                 planned_cancel: false,
                 memo: Some(" メインカード ".to_string()),
             },
@@ -576,6 +633,10 @@ mod tests {
             created.email_tracking_since,
             Some(NaiveDate::from_ymd_opt(2026, 12, 1).expect("有効な日付"))
         );
+        assert_eq!(
+            created.bank_withdrawal_keyword.as_deref(),
+            Some("ラクテンカ-ド")
+        );
         assert!(created.is_active);
         assert!(!created.planned_cancel);
         assert_eq!(created.memo.as_deref(), Some("メインカード"));
@@ -592,6 +653,7 @@ mod tests {
                 payment_month_offset: 1,
                 last4: Some("   ".to_string()),
                 email_tracking_since: None,
+                bank_withdrawal_keyword: Some("   ".to_string()),
                 planned_cancel: true,
                 memo: None,
             },
@@ -604,6 +666,7 @@ mod tests {
         assert_eq!(updated.payment_day, 26);
         assert_eq!(updated.last4, None);
         assert_eq!(updated.email_tracking_since, None);
+        assert_eq!(updated.bank_withdrawal_keyword, None);
         assert!(updated.planned_cancel);
         assert_eq!(updated.memo, None);
 
@@ -636,6 +699,7 @@ mod tests {
                 payment_month_offset: 1,
                 last4: None,
                 email_tracking_since: None,
+                bank_withdrawal_keyword: None,
                 planned_cancel: false,
                 memo: None,
             },
@@ -657,6 +721,7 @@ mod tests {
                     payment_month_offset: 1,
                     last4: Some(bad_last4.to_string()),
                     email_tracking_since: None,
+                    bank_withdrawal_keyword: None,
                     planned_cancel: false,
                     memo: None,
                 },
@@ -678,6 +743,7 @@ mod tests {
                 payment_month_offset: 1,
                 last4: None,
                 email_tracking_since: None,
+                bank_withdrawal_keyword: None,
                 planned_cancel: false,
                 memo: None,
             },

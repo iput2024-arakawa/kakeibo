@@ -218,6 +218,48 @@ DB に依存しない純粋関数(`crates/kakeibo-core/src/matching.rs`)で突�
 - **アクセシビリティと読みやすさ**: すべてのグラフにホバー時のツールチップ(折れ線は縦の補助線つき)と「表で見る」切り替えを備え、2 系列あるグラフには凡例をつける。前月比の増減は色だけでなく `▲`/`▼` と「増」「減」の文字でも示す。
 - **CSP 維持**: Recharts(v3)の描画は React の CSSOM (`style` プロパティ)と SVG 属性のみで行われ `<style>` タグを挿入しないため、CSP の `style-src 'self'` を緩めずに維持する。
 
+## 予算・残高の見通し・引き落としの確認・通知
+
+### 予算(`kakeibo-core::budget`)
+
+- `budgets` テーブルに「支出全体(`category_id = NULL`)」または支出カテゴリごとの月間予算(`monthly_limit > 0`)を保存する。`COALESCE(category_id, -1)` の一意インデックスにより、各カテゴリ 1 件・全体(`NULL`)も 1 件に制限する。
+- 指定月の「使った額」は `analytics` と同じルールで算出する(`CONFIRMED` + `PROVISIONAL` を合算し、`DISCARDED` / `NEEDS_REVIEW` は除く。`count_as_expense = 1` の有効なローンは実際の支払日が対象月に属する回の返済額を全体および「ローン返済」カテゴリへ加算する)。
+- 達成状態の判定は浮動小数点誤差を避けるため整数演算で行い、80% 以上 100% 未満を `WARNING`、100% 以上を `EXCEEDED` とする。ホーム画面の進捗バーは 80%・100% の目盛り付き SVG で描画し(CSP の `style-src 'self'` 維持)、超過時は色だけに頼らず「超過」バッジと超過額を表示する。
+
+### 残高の見通し(`kakeibo-core::forecast`)
+
+- 既定口座(`bank_accounts` のゆうちょ銀行)の `last_balance` と `last_balance_on` を起点に、今日から 60 日以内で**残高の日付より後・今日以降**に来る「今後の支払い」(機能 2 のカード請求・ローン返済・分割払い)を引き、同じ期間の予定収入(`incomes.status = 'PLANNED'`)を足して日付順に残高推移を求める。同日に収入と支払いがある場合は予定収入を先に計上する。
+- 残高が 0 円を下回る最初の支払いがあれば、日付・支払い・不足額を返す。
+- 残高が未登録(`MISSING`)、または残高の日付が基準日から 14 日以上前(`STALE`)のときは信頼度が低い旨を返し、ホーム画面にゆうちょ CSV 取り込みの案内を出す。
+
+### 引き落としの確認(`kakeibo-core::withdrawal_check`)
+
+- `cards.bank_withdrawal_keyword`(NULL 可、編集可能)に、ゆうちょの出金内容に含まれるカードごとの文字を持たせる。カード会社ごとの初期値候補(実物未確認)は、楽天「ラクテンカ-ド」、三井住友(Amazon Mastercard)「ミツイスミトモカ-ド」、JCB「ジエ-シ-ビ-」、ペイディ「ペイデイ」、オリコ「オリコ」。
+- 対象は、実際の支払日(`actual_payment_on`)が基準日以前であり、取り込んだ銀行明細(`bank_imports`)の期間 `[period_start, period_end]` 内にある過去のカード請求と、そのカードに紐づく有効なローン・分割返済(同じカード・同日のものは合算)。
+- 比較前に両方を正規化(NFKC・ひらがな→カタカナ・長音と各種ハイフンを `ー` に統一・小書きカナを大書きカナへ統一・空白除去)し、出金内容にキーワードが部分一致し、かつ支払日から前後 5 日以内の出金を 1 対 1 で探す(複数候補は金額一致→日付差小→ID小の順で決定)。
+- 見つかって金額一致なら「問題なし(`MATCHED`)」、金額違いなら「計算 ¥◯ / 実際 ¥◯(`AMOUNT_MISMATCH`)」、見つからなければ「引き落としが見つかりません(`MISSING`)」とする。
+
+### 通知(`kakeibo-core::alert` と OS 通知)
+
+| 種類(`kind`) | 重要度 | OS通知 | 重複防止キー(`dedupe_key`) | 条件・自動解決 |
+| --- | --- | --- | --- | --- |
+| `CSV_ONLY` | `CRITICAL` | 送る | `csv_only:tx:{tx_id}` | 機能 4 で CSV のみ要確認になった利用。明細が確定・取り消しになったら自動解決 |
+| `EMAIL_ONLY` | `INFO` | 送らない | `email_only:tx:{tx_id}` | メールのみ要確認になった利用。明細が確定・取り消しになったら自動解決 |
+| `BUDGET_80` | `WARNING` | 送る | `budget_80:{all\|cat:id}:{YYYY-MM}` | 今月の予算が 80% 以上 100% 未満 |
+| `BUDGET_100` | `WARNING` | 送る | `budget_100:{all\|cat:id}:{YYYY-MM}` | 今月の予算が 100% 以上(100% 以上時は `BUDGET_80` を同時生成しない) |
+| `BALANCE_SHORTAGE` | `CRITICAL` | 送る | `balance_shortage:{date}:{kind}:{source_id}` | 見通しで残高が 0 円を下回る最初の支払い。不足が解消されたら自動解決 |
+| `BALANCE_STALE` | `INFO` | 送らない | `balance_stale:missing` / `balance_stale:since:{date}` | カード 1 枚以上登録かつ残高未登録または 14 日以上古い。最新化で自動解決 |
+| `PAYMENT_UPCOMING` | `INFO` | 送る | `payment_upcoming:card:{id}:{date}` / `...:loan:{id}:{n}:{date}` | 今日〜3 日後までに引き落としがある支払い(支払いごとに 1 回) |
+| `WITHDRAWAL_MISMATCH` | `WARNING` | 送る | `withdrawal_mismatch:card:{id}:{date}` | 引き落とし確認で金額違い。再照合で一致したら自動解決 |
+| `WITHDRAWAL_MISSING` | `WARNING` | 送る | `withdrawal_missing:card:{id}:{date}` | 引き落とし確認で見つからない。再照合で一致・検出されたら自動解決 |
+| `PAYMENTS_FINISHED` | `INFO` | 送らない | `payments_finished:card:{id}` | 解約予定(`planned_cancel=1`)かつ利用/ローン履歴があるカードで残り支払いが 0 円になった(カードごとに 1 回) |
+| `LOAN_COMPLETED` | `INFO` | 送らない | `loan_completed:loan:{id}` | 有効なローン・分割払いを完済した(ローンごとに 1 回) |
+
+- **評価タイミング**: アプリ起動時・取り込み後(カード CSV・ゆうちょ CSV・Gmail メール)・明細の確定/取り消し/手入力/カードや予算の更新後・1 時間ごとの定期タスクで `evaluate_alerts` を実行する。
+- **OS 通知と権限**: `tauri-plugin-notification` を Rust 側からのみ呼び出し、`capabilities/default.json` には通知権限を追加しない。対象は新しく作成された `WARNING` / `CRITICAL` / `PAYMENT_UPCOMING` のみとし、送信前に `notified_at` を原子的に記録して二度送らない。macOS で通知許可が拒否された場合もエラーにせず、アプリ内通知のみで継続する。
+- **プライバシーの既定**: `app_settings` に「OSの通知を出す(`notifications_os_enabled`: **既定オン**)」「通知に金額や店名を出す(`notifications_include_details`: **既定オフ**)」を保存する。詳細オフのときはロック画面や画面共有での情報露出を防ぐため、「家計簿: 要確認の利用があります」のように金額・店名・カード名を含めない文言で通知する。
+- **画面表示のアクセシビリティ**: 通知の重要度は色だけに頼らず、アイコンと文字(「重要」「注意」「お知らせ」)を併用する。
+
 ## 設計上の判断
 
 | 判断 | 理由 |
@@ -249,3 +291,8 @@ DB に依存しない純粋関数(`crates/kakeibo-core/src/matching.rs`)で突�
 | 分析画面のローン返済は機能 2 の `actual_payment_on`(銀行休業日調整後)が属する月に加算する | 「今後の支払い」や返済進捗の基準と揃え、実際に口座から引き落とされる月の支出・収支と一致させるため |
 | カテゴリ別前月比の表には「今月 0 円・前月 > 0 円」のカテゴリも含める(横棒グラフは今月 > 0 円のみ) | 先月より支出をゼロに抑えられた項目を `-100%` として振り返りつつ、横棒グラフに 0 円の棒を並べないため |
 | Recharts の積み上げ棒の上端 4px 角丸はカスタム SVG シェイプで描画する | 予定・暫定が 0 円の月は確定棒の上端を丸め、予定・暫定がある月は上段のみ丸めることで境界を自然に保つため |
+| `budgets` の一意制約を `COALESCE(category_id, -1)` の式インデックスで定義する | SQLite の通常 `UNIQUE` では `NULL` が重複許可されるため、支出全体(`category_id IS NULL`)も 1 行のみに確実に制限するため |
+| 引き落とし確認の正規化で長音・各種ハイフンを `ー` に、小書きカナを大書きカナに統一し空白を除く | ゆうちょ明細の半角カナや全銀表記(`ｼﾞｴ-ｼ-ﾋﾞ-`、`ﾍﾟｲﾃﾞｲ` 等)と利用者入力の表記揺れを吸収しつつ誤一致を避けるため |
+| OS 通知は `tauri-plugin-notification` を Rust 側からのみ呼び、`capabilities/default.json` に権限を足さない | 画面側(フロントエンド)に通知権限を広げず最小権限を維持しつつ、プライバシー設定に従って Rust 側で安全に文言を制御するため |
+| OS 通知の詳細表示(`notifications_include_details`)の既定をオフにし、金額・店名・カード名を伏せる | ロック画面や画面共有中に個人の支出額や利用先が第三者に見えるリスクを防ぐため |
+| `PAYMENTS_FINISHED` は利用またはローン履歴が 1 件以上ある解約予定カードに限定して発火する | 解約予定カードを新規登録した直後(利用・ローン登録前)に 1 回限りの通知キーが消費されてしまうのを防ぐため |

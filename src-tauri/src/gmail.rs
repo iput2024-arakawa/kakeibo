@@ -662,6 +662,7 @@ impl GmailManager {
                         last_synced_at: state.last_synced_at.map(format_datetime),
                     },
                 );
+                crate::notifications::evaluate_and_notify_best_effort(app, pool).await;
                 Ok((summary, state))
             }
             Err(err_msg) => {
@@ -693,6 +694,7 @@ impl GmailManager {
                         last_synced_at: state.last_synced_at.map(format_datetime),
                     },
                 );
+                crate::notifications::evaluate_and_notify_best_effort(app, pool).await;
             }
             Err(err_msg) => {
                 let _ = record_email_sync_error(pool, &err_msg).await;

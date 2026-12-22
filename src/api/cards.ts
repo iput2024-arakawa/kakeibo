@@ -20,6 +20,7 @@ export interface CardPreset {
   closingDay: number;
   paymentDay: number;
   paymentMonthOffset: number;
+  defaultBankWithdrawalKeyword: string | null;
 }
 
 /** 登録済みカード。 */
@@ -33,6 +34,7 @@ export interface Card {
   paymentMonthOffset: number;
   last4: string | null;
   emailTrackingSince: string | null;
+  bankWithdrawalKeyword: string | null;
   isActive: boolean;
   plannedCancel: boolean;
   memo: string | null;
@@ -50,6 +52,7 @@ export interface CreateCardInput {
   paymentMonthOffset: number;
   last4: string | null;
   emailTrackingSince: string | null;
+  bankWithdrawalKeyword: string | null;
   plannedCancel: boolean;
   memo: string | null;
 }

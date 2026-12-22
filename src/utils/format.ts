@@ -1,7 +1,9 @@
 import type {
+  AlertSeverity,
   BusinessDayShiftRule,
   CardIssuer,
   CardKind,
+  ForecastEventKind,
   IncomeStatus,
   LoanKind,
   PaymentMethod,
@@ -156,6 +158,32 @@ export function formatUpcomingPaymentKind(kind: UpcomingPaymentKind): string {
       return "ローン";
     case "INSTALLMENT":
       return "分割払い";
+  }
+}
+
+/** 残高見通しイベントの種別ラベル。 */
+export function formatForecastEventKind(kind: ForecastEventKind): string {
+  switch (kind) {
+    case "PLANNED_INCOME":
+      return "予定収入";
+    case "CARD_BILLING":
+      return "カード請求";
+    case "LOAN":
+      return "ローン";
+    case "INSTALLMENT":
+      return "分割払い";
+  }
+}
+
+/** 通知の重要度ラベル。 */
+export function formatAlertSeverity(severity: AlertSeverity): string {
+  switch (severity) {
+    case "CRITICAL":
+      return "重要";
+    case "WARNING":
+      return "注意";
+    case "INFO":
+      return "お知らせ";
   }
 }
 

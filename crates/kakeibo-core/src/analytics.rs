@@ -253,6 +253,12 @@ async fn compute_loan_repayments_by_month(
     Ok(by_month)
 }
 
+/// 指定した単月における、`count_as_expense = 1` の有効なローンの返済額合計を返す。
+pub(crate) async fn monthly_loan_repayment_total(pool: &SqlitePool, ym: YearMonth) -> Result<i64> {
+    let map = compute_loan_repayments_by_month(pool, ym, ym).await?;
+    Ok(map.get(&ym).map(|b| b.total_amount).unwrap_or(0))
+}
+
 #[derive(Debug, FromRow)]
 struct StatusAggregateRow {
     status: String,
@@ -1400,6 +1406,7 @@ mod tests {
                 payment_month_offset: 1,
                 last4: None,
                 email_tracking_since: None,
+                bank_withdrawal_keyword: None,
                 planned_cancel: false,
                 memo: None,
             },
@@ -1835,6 +1842,7 @@ mod tests {
                 payment_month_offset: 1,
                 last4: None,
                 email_tracking_since: None,
+                bank_withdrawal_keyword: None,
                 planned_cancel: false,
                 memo: None,
             },
@@ -1853,6 +1861,7 @@ mod tests {
                 payment_month_offset: 1,
                 last4: None,
                 email_tracking_since: None,
+                bank_withdrawal_keyword: None,
                 planned_cancel: false,
                 memo: None,
             },
