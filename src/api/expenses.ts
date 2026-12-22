@@ -13,6 +13,9 @@ export type TransactionStatus =
   | "NEEDS_REVIEW"
   | "DISCARDED";
 
+/** 明細が要確認になった理由。 */
+export type ReviewReason = "CSV_ONLY" | "EMAIL_ONLY";
+
 /** 支出明細。 */
 export interface Expense {
   id: number;
@@ -28,6 +31,8 @@ export interface Expense {
   cardName: string | null;
   source: TransactionSource;
   status: TransactionStatus;
+  reviewReason: ReviewReason | null;
+  cardCsvImportId: number | null;
   memo: string | null;
   createdAt: string;
   updatedAt: string;
@@ -103,4 +108,19 @@ export async function updateManualExpense(
 /** 支出明細を取り消す(論理削除)。 */
 export async function discardExpense(id: number): Promise<void> {
   return invoke<void>("discard_expense", { id });
+}
+
+/** 要確認の支出明細一覧を取得する。 */
+export async function listNeedsReviewExpenses(): Promise<Expense[]> {
+  return invoke<Expense[]>("list_needs_review_expenses");
+}
+
+/** 要確認の支出明細件数を取得する。 */
+export async function countNeedsReviewExpenses(): Promise<number> {
+  return invoke<number>("count_needs_review_expenses");
+}
+
+/** 要確認の支出明細を確定にする。 */
+export async function confirmReviewExpense(id: number): Promise<Expense> {
+  return invoke<Expense>("confirm_review_expense", { id });
 }

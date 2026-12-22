@@ -95,6 +95,43 @@ pub struct BankAccount {
     pub updated_at: DateTime<FixedOffset>,
 }
 
+/// 取り込み待ちの検出元(手動 / フォルダ監視)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BankCsvFoundBy {
+    Manual,
+    Watcher,
+}
+
+impl BankCsvFoundBy {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "MANUAL",
+            Self::Watcher => "WATCHER",
+        }
+    }
+
+    fn parse_db(raw: &str) -> Result<Self> {
+        match raw {
+            "MANUAL" => Ok(Self::Manual),
+            "WATCHER" => Ok(Self::Watcher),
+            _ => Err(KakeiboError::DataIntegrity(
+                "銀行CSVの検出元の値が不正です。".to_string(),
+            )),
+        }
+    }
+}
+
+/// フォルダ監視などで検出した銀行 CSV の取り込み待ち。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingBankCsvImport {
+    pub id: i64,
+    pub bank_account_id: i64,
+    pub found_by: BankCsvFoundBy,
+    pub created_at: DateTime<FixedOffset>,
+    pub preview: BankCsvPreview,
+}
+
 /// CSV 仮読み込み(プレビュー)の結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BankCsvPreview {
@@ -233,6 +270,27 @@ struct BankTxForResolveRow {
     description_normalized: String,
     kind: String,
     review_status: Option<String>,
+}
+
+#[derive(Debug, FromRow)]
+struct PendingBankImportHeaderRow {
+    id: i64,
+    bank_account_id: i64,
+    file_name: String,
+    file_hash: String,
+    has_balance_column: i64,
+    status: String,
+    found_by: String,
+    created_at: String,
+}
+
+#[derive(Debug, FromRow)]
+struct PendingBankCsvRowRecord {
+    transacted_on: String,
+    deposit: i64,
+    withdrawal: i64,
+    description: String,
+    balance: Option<i64>,
 }
 
 /// バイト列の SHA-256 を小文字 16 進文字列で返す。
@@ -420,33 +478,15 @@ fn fallback_source_name(description: &str) -> String {
     truncated
 }
 
-/// 銀行 CSV を仮読み込み(プレビュー)する。
-///
-/// 同じファイル(SHA-256 一致)が取り込み済みの場合はエラーを返す。
-pub async fn preview_bank_csv(
+/// パース済み銀行 CSV 行列からプレビューを組み立てる。
+async fn build_bank_csv_preview(
     pool: &SqlitePool,
     bank_account_id: i64,
-    file_name: &str,
-    bytes: &[u8],
+    clean_name: String,
+    rows: Vec<BankCsvRow>,
+    has_balance_column: bool,
 ) -> Result<BankCsvPreview> {
-    let clean_name = validate_file_input(file_name, bytes)?;
-    let _account = get_bank_account(pool, bank_account_id).await?;
-
-    let file_hash = sha256_hex(bytes);
-    let already_imported: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM bank_imports WHERE file_hash = ?")
-            .bind(&file_hash)
-            .fetch_one(pool)
-            .await?;
-    if already_imported > 0 {
-        return Err(KakeiboError::Conflict(
-            "このファイルは取り込み済みです。".to_string(),
-        ));
-    }
-
-    let parsed = parse_bank_csv(bytes)?;
-    let has_balance_column = parsed.has_balance_column;
-    let prepared = prepare_rows(bank_account_id, parsed.rows, has_balance_column);
+    let prepared = prepare_rows(bank_account_id, rows, has_balance_column);
     let (period_start, period_end) = extract_period(&prepared);
     let latest = if has_balance_column {
         extract_latest_balance(&prepared)
@@ -501,6 +541,41 @@ pub async fn preview_bank_csv(
     })
 }
 
+/// 銀行 CSV を仮読み込み(プレビュー)する。
+///
+/// 同じファイル(SHA-256 一致)が取り込み済みの場合はエラーを返す。
+pub async fn preview_bank_csv(
+    pool: &SqlitePool,
+    bank_account_id: i64,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<BankCsvPreview> {
+    let clean_name = validate_file_input(file_name, bytes)?;
+    let _account = get_bank_account(pool, bank_account_id).await?;
+
+    let file_hash = sha256_hex(bytes);
+    let already_imported: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM bank_imports WHERE file_hash = ?")
+            .bind(&file_hash)
+            .fetch_one(pool)
+            .await?;
+    if already_imported > 0 {
+        return Err(KakeiboError::Conflict(
+            "このファイルは取り込み済みです。".to_string(),
+        ));
+    }
+
+    let parsed = parse_bank_csv(bytes)?;
+    build_bank_csv_preview(
+        pool,
+        bank_account_id,
+        clean_name,
+        parsed.rows,
+        parsed.has_balance_column,
+    )
+    .await
+}
+
 /// 挿入された新規入金行の情報(突き合わせ・ルール適用用)。
 struct InsertedDeposit {
     id: i64,
@@ -520,8 +595,34 @@ pub async fn import_bank_csv(
     let clean_name = validate_file_input(file_name, bytes)?;
     let file_hash = sha256_hex(bytes);
     let parsed = parse_bank_csv(bytes)?;
-    let has_balance_column = parsed.has_balance_column;
-    let prepared = prepare_rows(bank_account_id, parsed.rows, has_balance_column);
+
+    let now = format_datetime(now_jst());
+    let mut tx = pool.begin().await?;
+    let result = import_parsed_bank_csv_in_tx(
+        &mut tx,
+        bank_account_id,
+        &clean_name,
+        &file_hash,
+        parsed.rows,
+        parsed.has_balance_column,
+        &now,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
+/// トランザクション内で銀行 CSV を本取り込みする共通処理。
+async fn import_parsed_bank_csv_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    bank_account_id: i64,
+    clean_name: &str,
+    file_hash: &str,
+    rows: Vec<BankCsvRow>,
+    has_balance_column: bool,
+    now: &str,
+) -> Result<BankImportResult> {
+    let prepared = prepare_rows(bank_account_id, rows, has_balance_column);
     let (period_start, period_end) = extract_period(&prepared);
     let latest_balance_in_csv = if has_balance_column {
         extract_latest_balance(&prepared)
@@ -529,16 +630,13 @@ pub async fn import_bank_csv(
         None
     };
 
-    let now = format_datetime(now_jst());
-    let mut tx = pool.begin().await?;
-
     // 口座存在確認と既存残高日付の取得
     let account_row: Option<BankAccountRow> = sqlx::query_as(
         "SELECT id, name, last_balance, last_balance_on, created_at, updated_at \
          FROM bank_accounts WHERE id = ?",
     )
     .bind(bank_account_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     let account = match account_row {
         Some(row) => BankAccount::try_from(row)?,
@@ -552,8 +650,8 @@ pub async fn import_bank_csv(
     // ファイル重複チェック
     let already_imported: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM bank_imports WHERE file_hash = ?")
-            .bind(&file_hash)
-            .fetch_one(&mut *tx)
+            .bind(file_hash)
+            .fetch_one(&mut **tx)
             .await?;
     if already_imported > 0 {
         return Err(KakeiboError::Conflict(
@@ -570,13 +668,13 @@ pub async fn import_bank_csv(
          ) VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(bank_account_id)
-    .bind(&clean_name)
-    .bind(&file_hash)
+    .bind(clean_name)
+    .bind(file_hash)
     .bind(row_count_i64)
     .bind(period_start.map(format_date))
     .bind(period_end.map(format_date))
-    .bind(&now)
-    .execute(&mut *tx)
+    .bind(now)
+    .execute(&mut **tx)
     .await?;
     let import_id = import_res.last_insert_rowid();
 
@@ -590,7 +688,7 @@ pub async fn import_bank_csv(
         let exists: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM bank_transactions WHERE row_key = ?")
                 .bind(&item.row_key)
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut **tx)
                 .await?;
         if exists > 0 || !seen_in_file.insert(item.row_key.clone()) {
             skipped_row_count += 1;
@@ -626,8 +724,8 @@ pub async fn import_bank_csv(
         .bind(&item.row_key)
         .bind(kind.as_str())
         .bind(review_status)
-        .bind(&now)
-        .execute(&mut *tx)
+        .bind(now)
+        .execute(&mut **tx)
         .await?;
 
         inserted_row_count += 1;
@@ -658,9 +756,9 @@ pub async fn import_bank_csv(
             )
             .bind(latest_bal)
             .bind(format_date(latest_date))
-            .bind(&now)
+            .bind(now)
             .bind(bank_account_id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
             updated_balance = Some(latest_bal);
             updated_balance_on = Some(latest_date);
@@ -675,7 +773,7 @@ pub async fn import_bank_csv(
          WHERE i.status = ? AND r.match_keyword IS NOT NULL AND trim(r.match_keyword) != ''",
     )
     .bind(IncomeStatus::Planned.as_str())
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
 
     struct PlannedCandidate {
@@ -741,15 +839,15 @@ pub async fn import_bank_csv(
         .bind(dep.amount)
         .bind(IncomeSource::BankCsv.as_str())
         .bind(dep.id)
-        .bind(&now)
+        .bind(now)
         .bind(planned_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
 
         sqlx::query("UPDATE bank_transactions SET review_status = ? WHERE id = ?")
             .bind(DepositReviewStatus::Income.as_str())
             .bind(dep.id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
 
         matched_deposit_indices.insert(dep_idx);
@@ -761,7 +859,7 @@ pub async fn import_bank_csv(
     // b. 予定と対応しなかった入金に deposit_rules を当てはめる
     let rule_rows: Vec<DepositRuleRow> =
         sqlx::query_as("SELECT id, keyword_normalized, action, category_id FROM deposit_rules")
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut **tx)
             .await?;
 
     struct LoadedRule {
@@ -832,15 +930,15 @@ pub async fn import_bank_csv(
                     .bind(IncomeStatus::Confirmed.as_str())
                     .bind(IncomeSource::BankCsv.as_str())
                     .bind(dep.id)
-                    .bind(&now)
-                    .bind(&now)
-                    .execute(&mut *tx)
+                    .bind(now)
+                    .bind(now)
+                    .execute(&mut **tx)
                     .await?;
 
                     sqlx::query("UPDATE bank_transactions SET review_status = ? WHERE id = ?")
                         .bind(DepositReviewStatus::Income.as_str())
                         .bind(dep.id)
-                        .execute(&mut *tx)
+                        .execute(&mut **tx)
                         .await?;
 
                     rule_income_count += 1;
@@ -849,7 +947,7 @@ pub async fn import_bank_csv(
                     sqlx::query("UPDATE bank_transactions SET review_status = ? WHERE id = ?")
                         .bind(DepositReviewStatus::Ignored.as_str())
                         .bind(dep.id)
-                        .execute(&mut *tx)
+                        .execute(&mut **tx)
                         .await?;
 
                     rule_ignored_count += 1;
@@ -861,8 +959,6 @@ pub async fn import_bank_csv(
             }
         }
     }
-
-    tx.commit().await?;
 
     Ok(BankImportResult {
         import_id,
@@ -876,6 +972,292 @@ pub async fn import_bank_csv(
         updated_balance,
         updated_balance_on,
     })
+}
+
+/// 銀行 CSV を取り込み待ち(`PENDING`)として保存する(主にフォルダ監視から呼ぶ)。
+pub async fn stage_bank_csv(
+    pool: &SqlitePool,
+    bank_account_id: i64,
+    file_name: &str,
+    bytes: &[u8],
+    found_by: BankCsvFoundBy,
+) -> Result<PendingBankCsvImport> {
+    let clean_name = validate_file_input(file_name, bytes)?;
+    let _account = get_bank_account(pool, bank_account_id).await?;
+    let file_hash = sha256_hex(bytes);
+
+    let parsed = parse_bank_csv(bytes)?;
+    let has_balance_flag: i64 = if parsed.has_balance_column { 1 } else { 0 };
+    let now = format_datetime(now_jst());
+
+    let mut tx = pool.begin().await?;
+
+    let already_imported: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM bank_imports WHERE file_hash = ?")
+            .bind(&file_hash)
+            .fetch_one(&mut *tx)
+            .await?;
+    if already_imported > 0 {
+        return Err(KakeiboError::Conflict(
+            "このファイルは取り込み済みです。".to_string(),
+        ));
+    }
+
+    let existing_pending: Option<(i64, String)> =
+        sqlx::query_as("SELECT id, status FROM pending_bank_csv_imports WHERE file_hash = ?")
+            .bind(&file_hash)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+    let pending_id = match existing_pending {
+        Some((id, status)) => {
+            if status == "CANCELLED" && found_by == BankCsvFoundBy::Manual {
+                sqlx::query("DELETE FROM pending_bank_csv_rows WHERE pending_import_id = ?")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query(
+                    "UPDATE pending_bank_csv_imports \
+                     SET bank_account_id = ?, file_name = ?, has_balance_column = ?, \
+                         status = 'PENDING', found_by = ?, created_at = ?, imported_at = NULL \
+                     WHERE id = ?",
+                )
+                .bind(bank_account_id)
+                .bind(&clean_name)
+                .bind(has_balance_flag)
+                .bind(found_by.as_str())
+                .bind(&now)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+                id
+            } else {
+                return Err(KakeiboError::Conflict(
+                    "このファイルはすでに取り込み待ち、または取り込み済みです。".to_string(),
+                ));
+            }
+        }
+        None => {
+            let res = sqlx::query(
+                "INSERT INTO pending_bank_csv_imports (\
+                    bank_account_id, file_name, file_hash, has_balance_column, \
+                    status, found_by, created_at, imported_at\
+                 ) VALUES (?, ?, ?, ?, 'PENDING', ?, ?, NULL)",
+            )
+            .bind(bank_account_id)
+            .bind(&clean_name)
+            .bind(&file_hash)
+            .bind(has_balance_flag)
+            .bind(found_by.as_str())
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
+            res.last_insert_rowid()
+        }
+    };
+
+    for row in &parsed.rows {
+        sqlx::query(
+            "INSERT INTO pending_bank_csv_rows (\
+                pending_import_id, transacted_on, deposit, withdrawal, description, balance\
+             ) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(pending_id)
+        .bind(format_date(row.transacted_on))
+        .bind(row.deposit)
+        .bind(row.withdrawal)
+        .bind(&row.description)
+        .bind(row.balance)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+
+    let preview = build_bank_csv_preview(
+        pool,
+        bank_account_id,
+        clean_name,
+        parsed.rows,
+        parsed.has_balance_column,
+    )
+    .await?;
+
+    Ok(PendingBankCsvImport {
+        id: pending_id,
+        bank_account_id,
+        found_by,
+        created_at: parse_datetime_db(&now)?,
+        preview,
+    })
+}
+
+/// 取り込み待ち(`PENDING`)の銀行 CSV 一覧を返す。
+pub async fn list_pending_bank_csv_imports(pool: &SqlitePool) -> Result<Vec<PendingBankCsvImport>> {
+    let headers: Vec<PendingBankImportHeaderRow> = sqlx::query_as(
+        "SELECT id, bank_account_id, file_name, file_hash, has_balance_column, \
+                status, found_by, created_at \
+         FROM pending_bank_csv_imports \
+         WHERE status = 'PENDING' \
+         ORDER BY created_at DESC, id DESC",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut result = Vec::with_capacity(headers.len());
+    for header in headers {
+        let row_records: Vec<PendingBankCsvRowRecord> = sqlx::query_as(
+            "SELECT transacted_on, deposit, withdrawal, description, balance \
+             FROM pending_bank_csv_rows \
+             WHERE pending_import_id = ? \
+             ORDER BY id ASC",
+        )
+        .bind(header.id)
+        .fetch_all(pool)
+        .await?;
+
+        let mut rows = Vec::with_capacity(row_records.len());
+        for rec in row_records {
+            rows.push(BankCsvRow {
+                transacted_on: parse_date_db(&rec.transacted_on)?,
+                deposit: rec.deposit,
+                withdrawal: rec.withdrawal,
+                description: rec.description,
+                balance: rec.balance,
+            });
+        }
+
+        let has_balance_column = header.has_balance_column != 0;
+        let preview = build_bank_csv_preview(
+            pool,
+            header.bank_account_id,
+            header.file_name,
+            rows,
+            has_balance_column,
+        )
+        .await?;
+
+        result.push(PendingBankCsvImport {
+            id: header.id,
+            bank_account_id: header.bank_account_id,
+            found_by: BankCsvFoundBy::parse_db(&header.found_by)?,
+            created_at: parse_datetime_db(&header.created_at)?,
+            preview,
+        });
+    }
+
+    Ok(result)
+}
+
+/// 取り込み待ちの銀行 CSV を本取り込みし、一時行を削除する(1トランザクション)。
+pub async fn commit_pending_bank_csv_import(
+    pool: &SqlitePool,
+    pending_import_id: i64,
+) -> Result<BankImportResult> {
+    let now = format_datetime(now_jst());
+    let mut tx = pool.begin().await?;
+
+    let header: Option<PendingBankImportHeaderRow> = sqlx::query_as(
+        "SELECT id, bank_account_id, file_name, file_hash, has_balance_column, \
+                status, found_by, created_at \
+         FROM pending_bank_csv_imports WHERE id = ?",
+    )
+    .bind(pending_import_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let header = header.ok_or_else(|| {
+        KakeiboError::NotFound("指定された取り込み待ちが見つかりません。".to_string())
+    })?;
+    if header.status != "PENDING" {
+        return Err(KakeiboError::Conflict(
+            "この銀行CSVはすでに処理済みです。".to_string(),
+        ));
+    }
+
+    let row_records: Vec<PendingBankCsvRowRecord> = sqlx::query_as(
+        "SELECT transacted_on, deposit, withdrawal, description, balance \
+         FROM pending_bank_csv_rows \
+         WHERE pending_import_id = ? \
+         ORDER BY id ASC",
+    )
+    .bind(pending_import_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let mut rows = Vec::with_capacity(row_records.len());
+    for rec in row_records {
+        rows.push(BankCsvRow {
+            transacted_on: parse_date_db(&rec.transacted_on)?,
+            deposit: rec.deposit,
+            withdrawal: rec.withdrawal,
+            description: rec.description,
+            balance: rec.balance,
+        });
+    }
+
+    let result = import_parsed_bank_csv_in_tx(
+        &mut tx,
+        header.bank_account_id,
+        &header.file_name,
+        &header.file_hash,
+        rows,
+        header.has_balance_column != 0,
+        &now,
+    )
+    .await?;
+
+    sqlx::query("DELETE FROM pending_bank_csv_rows WHERE pending_import_id = ?")
+        .bind(pending_import_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query(
+        "UPDATE pending_bank_csv_imports SET status = 'IMPORTED', imported_at = ? WHERE id = ?",
+    )
+    .bind(&now)
+    .bind(pending_import_id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(result)
+}
+
+/// 取り込み待ちの銀行 CSV を取り消し、一時行を削除する。
+pub async fn cancel_pending_bank_csv_import(
+    pool: &SqlitePool,
+    pending_import_id: i64,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM pending_bank_csv_imports WHERE id = ?")
+            .bind(pending_import_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+    let status = status.ok_or_else(|| {
+        KakeiboError::NotFound("指定された取り込み待ちが見つかりません。".to_string())
+    })?;
+    if status != "PENDING" {
+        return Err(KakeiboError::Conflict(
+            "この銀行CSVはすでに処理済みです。".to_string(),
+        ));
+    }
+
+    sqlx::query("DELETE FROM pending_bank_csv_rows WHERE pending_import_id = ?")
+        .bind(pending_import_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query("UPDATE pending_bank_csv_imports SET status = 'CANCELLED' WHERE id = ?")
+        .bind(pending_import_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+    Ok(())
 }
 
 /// 未確認(`PENDING`)の入金一覧を新しい日付順で返す。
@@ -1409,5 +1791,71 @@ mod tests {
             .expect("2回目取り込み");
         assert_eq!(res2.inserted_row_count, 1);
         assert_eq!(res2.skipped_row_count, 2);
+    }
+
+    #[tokio::test]
+    async fn stages_lists_commits_and_cancels_pending_bank_csv() {
+        let pool = open_in_memory().await.expect("メモリDBを開けること");
+        let account = get_default_bank_account(&pool).await.expect("口座");
+
+        let csv1 = "\
+取引日,受入金額,払出金額,詳細1,現在高\n\
+2026/12/10,12000,,フリコミ テスト,300000\n";
+
+        let staged = stage_bank_csv(
+            &pool,
+            account.id,
+            "watched_bank.csv",
+            csv1.as_bytes(),
+            BankCsvFoundBy::Watcher,
+        )
+        .await
+        .expect("取り込み待ち保存");
+        assert_eq!(staged.preview.new_row_count, 1);
+        assert_eq!(staged.preview.deposit_total, 12_000);
+
+        let list = list_pending_bank_csv_imports(&pool)
+            .await
+            .expect("取り込み待ち一覧");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, staged.id);
+
+        let committed = commit_pending_bank_csv_import(&pool, staged.id)
+            .await
+            .expect("本取り込み");
+        assert_eq!(committed.inserted_row_count, 1);
+        assert_eq!(committed.updated_balance, Some(300_000));
+
+        // 取り込み後は一時行が消え、一覧も空になる
+        let remaining_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pending_bank_csv_rows")
+            .fetch_one(&pool)
+            .await
+            .expect("一時行カウント");
+        assert_eq!(remaining_rows, 0);
+        assert!(list_pending_bank_csv_imports(&pool)
+            .await
+            .expect("一覧")
+            .is_empty());
+
+        // 取り消しフロー
+        let csv2 = "\
+取引日,受入金額,払出金額,詳細1,現在高\n\
+2026/12/15,5000,,キャンセルテスト,305000\n";
+        let staged2 = stage_bank_csv(
+            &pool,
+            account.id,
+            "cancel_bank.csv",
+            csv2.as_bytes(),
+            BankCsvFoundBy::Watcher,
+        )
+        .await
+        .expect("2件目ステージ");
+        cancel_pending_bank_csv_import(&pool, staged2.id)
+            .await
+            .expect("取り消し成功");
+        assert!(list_pending_bank_csv_imports(&pool)
+            .await
+            .expect("一覧")
+            .is_empty());
     }
 }

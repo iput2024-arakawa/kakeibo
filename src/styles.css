@@ -1229,3 +1229,164 @@ body {
   padding: 4px 10px;
   font-size: 13px;
 }
+
+/* 機能4: 通知バナー・要確認画面・明細状態・フォルダ監視 */
+.nav-badge-danger {
+  background-color: var(--danger);
+}
+
+.badge-danger {
+  background-color: var(--bg-danger-subtle);
+  border: 1px solid var(--border-danger);
+  color: var(--text-error);
+  font-weight: 600;
+}
+
+.csv-detected-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-info-subtle);
+  border: 1px solid var(--accent);
+}
+
+.csv-detected-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+}
+
+.expense-row-provisional {
+  color: var(--text-secondary);
+  background-color: var(--bg-subtle);
+}
+
+.expense-row-provisional td {
+  opacity: 0.72;
+}
+
+.pending-card-import-controls {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.pending-card-select-field {
+  min-width: 240px;
+  flex: 1;
+}
+
+.field-help {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.watch-settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.watch-notice {
+  margin: 0;
+}
+
+.review-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.review-item {
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.review-item-danger {
+  border-color: var(--border-danger);
+  border-left: 4px solid var(--danger);
+}
+
+.review-item-warning {
+  border-color: var(--border-warning);
+  border-left: 4px solid var(--text-warning);
+}
+
+.review-alert {
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+}
+
+.review-alert-danger {
+  background-color: var(--bg-danger-subtle);
+  border: 1px solid var(--border-danger);
+  color: var(--text-error);
+}
+
+.review-alert-warning {
+  background-color: var(--bg-warning-subtle);
+  border: 1px solid var(--border-warning);
+  color: var(--text-warning);
+}
+
+.review-item-body {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.review-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 220px;
+  flex: 1;
+}
+
+.review-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.review-item-shop {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.review-item-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.review-item-amount {
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}

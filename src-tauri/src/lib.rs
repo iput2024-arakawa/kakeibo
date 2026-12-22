@@ -3,13 +3,17 @@
 //! コマンドは薄く保ち、業務ロジックと DB 操作は `kakeibo-core` に委譲する。
 
 mod commands;
+mod watcher;
 
 use sqlx::SqlitePool;
 use tauri::Manager;
 
+use crate::watcher::FolderWatcherManager;
+
 /// アプリ全体で共有する状態。
 pub struct AppState {
     pub pool: SqlitePool,
+    pub watcher: FolderWatcherManager,
 }
 
 /// Tauri アプリケーションを初期化して起動する。
@@ -21,7 +25,22 @@ pub fn run() -> Result<(), tauri::Error> {
             let db_path = data_dir.join("kakeibo.db");
             let pool = tauri::async_runtime::block_on(kakeibo_core::db::open_database(&db_path))
                 .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?;
-            app.manage(AppState { pool });
+
+            let watcher = FolderWatcherManager::new();
+            // 設定でフォルダ監視がオンになっていれば起動する(既定はオフ)
+            if let Ok(settings) =
+                tauri::async_runtime::block_on(kakeibo_core::watch::get_watch_settings(&pool))
+            {
+                if settings.enabled {
+                    let _ = tauri::async_runtime::block_on(watcher.apply_settings(
+                        app.handle().clone(),
+                        pool.clone(),
+                        &settings,
+                    ));
+                }
+            }
+
+            app.manage(AppState { pool, watcher });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -36,6 +55,9 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::create_manual_expense,
             commands::update_manual_expense,
             commands::discard_expense,
+            commands::list_needs_review_expenses,
+            commands::count_needs_review_expenses,
+            commands::confirm_review_expense,
             commands::list_card_presets,
             commands::list_cards,
             commands::list_card_summaries,
@@ -62,10 +84,20 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::get_default_bank_account,
             commands::preview_bank_csv,
             commands::import_bank_csv,
+            commands::list_pending_bank_csv_imports,
+            commands::commit_pending_bank_csv_import,
+            commands::cancel_pending_bank_csv_import,
             commands::list_pending_deposits,
             commands::count_pending_deposits,
             commands::resolve_deposit_as_income,
             commands::resolve_deposit_as_ignored,
+            commands::stage_card_csv,
+            commands::list_pending_card_csv_imports,
+            commands::estimate_card_csv_already_recorded,
+            commands::commit_card_csv_import,
+            commands::cancel_card_csv_import,
+            commands::get_watch_settings,
+            commands::update_watch_settings,
         ])
         .run(tauri::generate_context!())
 }

@@ -7,19 +7,20 @@ use std::io::Read;
 use std::path::Path;
 
 use kakeibo_core::bank_import::{
-    self, BankAccount, BankCsvPreview, BankImportResult, PendingDeposit,
-    ResolveDepositAsIncomeInput, MAX_BANK_CSV_BYTES,
+    self, BankAccount, BankCsvFoundBy, BankCsvPreview, BankImportResult, PendingBankCsvImport,
+    PendingDeposit, ResolveDepositAsIncomeInput, MAX_BANK_CSV_BYTES,
 };
 use kakeibo_core::billing::{BillingCycle, YearMonth};
 use kakeibo_core::card::{
     self, Card, CardIssuer, CardKind, CardPreset, CreateCardInput, UpdateCardInput,
 };
+use kakeibo_core::card_import::{self, CardCsvCommitResult, CardCsvFoundBy, PendingCardCsvImport};
 use kakeibo_core::category::{
     self, Category, CategoryKind, CreateCategoryInput, UpdateCategoryInput,
 };
 use kakeibo_core::expense::{
-    self, CreateManualExpenseInput, Expense, MonthlyExpenses, PaymentMethod, TransactionSource,
-    TransactionStatus, UpdateManualExpenseInput,
+    self, CreateManualExpenseInput, Expense, MonthlyExpenses, PaymentMethod, ReviewReason,
+    TransactionSource, TransactionStatus, UpdateManualExpenseInput,
 };
 use kakeibo_core::income::{
     self, BusinessDayShiftRule, CreateManualIncomeInput, CreateRecurringIncomeInput, Income,
@@ -34,8 +35,9 @@ use kakeibo_core::payment::{
     UpcomingPaymentKind,
 };
 use kakeibo_core::time::{format_date, format_datetime, parse_date_input, resolve_as_of_date};
+use kakeibo_core::watch;
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::AppState;
 
@@ -111,6 +113,8 @@ pub struct ExpenseDto {
     pub card_name: Option<String>,
     pub source: TransactionSource,
     pub status: TransactionStatus,
+    pub review_reason: Option<ReviewReason>,
+    pub card_csv_import_id: Option<i64>,
     pub memo: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -133,6 +137,8 @@ impl From<Expense> for ExpenseDto {
             card_name: value.card_name,
             source: value.source,
             status: value.status,
+            review_reason: value.review_reason,
+            card_csv_import_id: value.card_csv_import_id,
             memo: value.memo,
             created_at: format_datetime(value.created_at),
             updated_at: format_datetime(value.updated_at),
@@ -226,6 +232,7 @@ pub struct CardDto {
     pub payment_day: u32,
     pub payment_month_offset: u32,
     pub last4: Option<String>,
+    pub email_tracking_since: Option<String>,
     pub is_active: bool,
     pub planned_cancel: bool,
     pub memo: Option<String>,
@@ -244,6 +251,7 @@ impl From<Card> for CardDto {
             payment_day: value.payment_day,
             payment_month_offset: value.payment_month_offset,
             last4: value.last4,
+            email_tracking_since: value.email_tracking_since.map(format_date),
             is_active: value.is_active,
             planned_cancel: value.planned_cancel,
             memo: value.memo,
@@ -264,6 +272,7 @@ pub struct CreateCardArgs {
     pub payment_day: u32,
     pub payment_month_offset: u32,
     pub last4: Option<String>,
+    pub email_tracking_since: Option<String>,
     pub planned_cancel: bool,
     pub memo: Option<String>,
 }
@@ -280,6 +289,7 @@ pub struct UpdateCardArgs {
     pub payment_day: u32,
     pub payment_month_offset: u32,
     pub last4: Option<String>,
+    pub email_tracking_since: Option<String>,
     pub planned_cancel: bool,
     pub memo: Option<String>,
 }
@@ -732,6 +742,37 @@ pub async fn discard_expense(state: State<'_, AppState>, id: i64) -> Result<(), 
     Ok(())
 }
 
+/// 要確認(`NEEDS_REVIEW`)の支出明細一覧を取得する。
+#[tauri::command]
+pub async fn list_needs_review_expenses(
+    state: State<'_, AppState>,
+) -> Result<Vec<ExpenseDto>, String> {
+    let items = expense::list_needs_review_expenses(&state.pool)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(items.into_iter().map(ExpenseDto::from).collect())
+}
+
+/// 要確認(`NEEDS_REVIEW`)の支出明細件数を取得する。
+#[tauri::command]
+pub async fn count_needs_review_expenses(state: State<'_, AppState>) -> Result<i64, String> {
+    expense::count_needs_review_expenses(&state.pool)
+        .await
+        .map_err(|err| err.user_message())
+}
+
+/// 要確認(`NEEDS_REVIEW`)の支出明細を確定にする。
+#[tauri::command]
+pub async fn confirm_review_expense(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<ExpenseDto, String> {
+    let updated = expense::confirm_review_expense(&state.pool, id)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(ExpenseDto::from(updated))
+}
+
 /// カード会社ごとの初期値プリセット一覧を返す。
 #[tauri::command]
 pub fn list_card_presets() -> Vec<CardPresetDto> {
@@ -776,6 +817,13 @@ pub async fn create_card(
 ) -> Result<CardDto, String> {
     let issuer = CardIssuer::parse_input(&input.issuer).map_err(|err| err.user_message())?;
     let kind = CardKind::parse_input(&input.kind).map_err(|err| err.user_message())?;
+    let email_tracking_since = input
+        .email_tracking_since
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(parse_date_input)
+        .transpose()
+        .map_err(|err| err.user_message())?;
     let created = card::create_card(
         &state.pool,
         CreateCardInput {
@@ -786,6 +834,7 @@ pub async fn create_card(
             payment_day: input.payment_day,
             payment_month_offset: input.payment_month_offset,
             last4: input.last4,
+            email_tracking_since,
             planned_cancel: input.planned_cancel,
             memo: input.memo,
         },
@@ -803,6 +852,13 @@ pub async fn update_card(
 ) -> Result<CardDto, String> {
     let issuer = CardIssuer::parse_input(&input.issuer).map_err(|err| err.user_message())?;
     let kind = CardKind::parse_input(&input.kind).map_err(|err| err.user_message())?;
+    let email_tracking_since = input
+        .email_tracking_since
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(parse_date_input)
+        .transpose()
+        .map_err(|err| err.user_message())?;
     let updated = card::update_card(
         &state.pool,
         UpdateCardInput {
@@ -814,6 +870,7 @@ pub async fn update_card(
             payment_day: input.payment_day,
             payment_month_offset: input.payment_month_offset,
             last4: input.last4,
+            email_tracking_since,
             planned_cancel: input.planned_cancel,
             memo: input.memo,
         },
@@ -1596,4 +1653,276 @@ pub async fn resolve_deposit_as_ignored(
     bank_import::resolve_deposit_as_ignored(&state.pool, input.bank_transaction_id, input.save_rule)
         .await
         .map_err(|err| err.user_message())
+}
+
+/// 取り込み待ちの銀行 CSV DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingBankCsvImportDto {
+    pub id: i64,
+    pub bank_account_id: i64,
+    pub found_by: BankCsvFoundBy,
+    pub created_at: String,
+    pub preview: BankCsvPreviewDto,
+}
+
+impl From<PendingBankCsvImport> for PendingBankCsvImportDto {
+    fn from(value: PendingBankCsvImport) -> Self {
+        Self {
+            id: value.id,
+            bank_account_id: value.bank_account_id,
+            found_by: value.found_by,
+            created_at: format_datetime(value.created_at),
+            preview: BankCsvPreviewDto::from(value.preview),
+        }
+    }
+}
+
+/// 取り込み待ちの銀行 CSV 一覧を取得する。
+#[tauri::command]
+pub async fn list_pending_bank_csv_imports(
+    state: State<'_, AppState>,
+) -> Result<Vec<PendingBankCsvImportDto>, String> {
+    let items = bank_import::list_pending_bank_csv_imports(&state.pool)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(items
+        .into_iter()
+        .map(PendingBankCsvImportDto::from)
+        .collect())
+}
+
+/// 取り込み待ちの銀行 CSV を本取り込みする。
+#[tauri::command]
+pub async fn commit_pending_bank_csv_import(
+    state: State<'_, AppState>,
+    pending_import_id: i64,
+) -> Result<BankImportResultDto, String> {
+    let result = bank_import::commit_pending_bank_csv_import(&state.pool, pending_import_id)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(BankImportResultDto::from(result))
+}
+
+/// 取り込み待ちの銀行 CSV を取り消す。
+#[tauri::command]
+pub async fn cancel_pending_bank_csv_import(
+    state: State<'_, AppState>,
+    pending_import_id: i64,
+) -> Result<(), String> {
+    bank_import::cancel_pending_bank_csv_import(&state.pool, pending_import_id)
+        .await
+        .map_err(|err| err.user_message())
+}
+
+/// 取り込み待ちのカード明細 CSV DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingCardCsvImportDto {
+    pub id: i64,
+    pub card_id: Option<i64>,
+    pub card_name: Option<String>,
+    pub issuer: CardIssuer,
+    pub file_name: String,
+    pub found_by: CardCsvFoundBy,
+    pub row_count: usize,
+    pub total_amount: i64,
+    pub skipped_row_count: usize,
+    pub non_positive_row_count: usize,
+    pub already_recorded_count: usize,
+    pub period_start: Option<String>,
+    pub period_end: Option<String>,
+    pub created_at: String,
+}
+
+impl From<PendingCardCsvImport> for PendingCardCsvImportDto {
+    fn from(value: PendingCardCsvImport) -> Self {
+        Self {
+            id: value.id,
+            card_id: value.card_id,
+            card_name: value.card_name,
+            issuer: value.issuer,
+            file_name: value.file_name,
+            found_by: value.found_by,
+            row_count: value.row_count,
+            total_amount: value.total_amount,
+            skipped_row_count: value.skipped_row_count,
+            non_positive_row_count: value.non_positive_row_count,
+            already_recorded_count: value.already_recorded_count,
+            period_start: value.period_start.map(format_date),
+            period_end: value.period_end.map(format_date),
+            created_at: format_datetime(value.created_at),
+        }
+    }
+}
+
+/// カード明細 CSV 本取り込み結果 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardCsvCommitResultDto {
+    pub import_id: i64,
+    pub card_id: i64,
+    pub confirmed_count: usize,
+    pub matched_manual_count: usize,
+    pub already_recorded_count: usize,
+    pub created_confirmed_count: usize,
+    pub created_needs_review_csv_only_count: usize,
+    pub marked_needs_review_email_only_count: usize,
+}
+
+impl From<CardCsvCommitResult> for CardCsvCommitResultDto {
+    fn from(value: CardCsvCommitResult) -> Self {
+        Self {
+            import_id: value.import_id,
+            card_id: value.card_id,
+            confirmed_count: value.confirmed_count,
+            matched_manual_count: value.matched_manual_count,
+            already_recorded_count: value.already_recorded_count,
+            created_confirmed_count: value.created_confirmed_count,
+            created_needs_review_csv_only_count: value.created_needs_review_csv_only_count,
+            marked_needs_review_email_only_count: value.marked_needs_review_email_only_count,
+        }
+    }
+}
+
+/// カード明細 CSV ファイルを取り込み待ち(`PENDING`)として保存しプレビューを返す。
+#[tauri::command]
+pub async fn stage_card_csv(
+    state: State<'_, AppState>,
+    file_path: String,
+) -> Result<PendingCardCsvImportDto, String> {
+    let (file_name, bytes) = read_bank_csv_file(&file_path)?;
+    let staged =
+        card_import::stage_card_csv(&state.pool, &file_name, &bytes, CardCsvFoundBy::Manual)
+            .await
+            .map_err(|err| err.user_message())?;
+    Ok(PendingCardCsvImportDto::from(staged))
+}
+
+/// 取り込み待ちのカード明細 CSV 一覧を取得する。
+#[tauri::command]
+pub async fn list_pending_card_csv_imports(
+    state: State<'_, AppState>,
+) -> Result<Vec<PendingCardCsvImportDto>, String> {
+    let items = card_import::list_pending_card_csv_imports(&state.pool)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(items
+        .into_iter()
+        .map(PendingCardCsvImportDto::from)
+        .collect())
+}
+
+/// 取り込み待ちカード CSV について、選択したカードでの既取り込み推定件数を返す。
+#[tauri::command]
+pub async fn estimate_card_csv_already_recorded(
+    state: State<'_, AppState>,
+    import_id: i64,
+    card_id: i64,
+) -> Result<usize, String> {
+    card_import::estimate_already_recorded_for_card(&state.pool, import_id, card_id)
+        .await
+        .map_err(|err| err.user_message())
+}
+
+/// 取り込み待ちのカード明細 CSV を本取り込み(突き合わせ反映)する。
+#[tauri::command]
+pub async fn commit_card_csv_import(
+    state: State<'_, AppState>,
+    import_id: i64,
+    card_id: i64,
+) -> Result<CardCsvCommitResultDto, String> {
+    let result = card_import::commit_card_csv_import(&state.pool, import_id, card_id)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(CardCsvCommitResultDto::from(result))
+}
+
+/// 取り込み待ちのカード明細 CSV を取り消す。
+#[tauri::command]
+pub async fn cancel_card_csv_import(
+    state: State<'_, AppState>,
+    import_id: i64,
+) -> Result<(), String> {
+    card_import::cancel_card_csv_import(&state.pool, import_id)
+        .await
+        .map_err(|err| err.user_message())
+}
+
+/// フォルダ監視設定 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchSettingsDto {
+    pub enabled: bool,
+    pub folder_path: Option<String>,
+    pub default_folder_candidate: Option<String>,
+    pub is_running: bool,
+}
+
+fn default_download_folder(app: &tauri::AppHandle) -> Option<String> {
+    app.path()
+        .download_dir()
+        .ok()
+        .and_then(|p| p.to_str().map(ToString::to_string))
+}
+
+/// フォルダ監視の現在の設定と稼働状態を取得する。
+#[tauri::command]
+pub async fn get_watch_settings(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<WatchSettingsDto, String> {
+    let settings = watch::get_watch_settings(&state.pool)
+        .await
+        .map_err(|err| err.user_message())?;
+    let is_running = state.watcher.is_running().await;
+    Ok(WatchSettingsDto {
+        enabled: settings.enabled,
+        folder_path: settings.folder_path,
+        default_folder_candidate: default_download_folder(&app),
+        is_running,
+    })
+}
+
+/// フォルダ監視の設定を更新し、監視タスクを即座に開始または停止する。
+#[tauri::command]
+pub async fn update_watch_settings(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+    folder_path: Option<String>,
+) -> Result<WatchSettingsDto, String> {
+    if enabled {
+        let Some(ref path_str) = folder_path else {
+            return Err("監視をオンにするには、監視するフォルダを選んでください。".to_string());
+        };
+        let path = Path::new(path_str.trim());
+        if !path.is_dir() {
+            return Err(
+                "選択されたフォルダが存在しません。フォルダを選び直してください。".to_string(),
+            );
+        }
+    }
+
+    let saved = watch::save_watch_settings(&state.pool, enabled, folder_path)
+        .await
+        .map_err(|err| err.user_message())?;
+
+    if let Err(err) = state
+        .watcher
+        .apply_settings(app.clone(), state.pool.clone(), &saved)
+        .await
+    {
+        // 監視開始に失敗した場合は設定も安全のためオフに戻す
+        let _ = watch::save_watch_settings(&state.pool, false, saved.folder_path.clone()).await;
+        return Err(err);
+    }
+
+    let is_running = state.watcher.is_running().await;
+    Ok(WatchSettingsDto {
+        enabled: saved.enabled,
+        folder_path: saved.folder_path,
+        default_folder_candidate: default_download_folder(&app),
+        is_running,
+    })
 }

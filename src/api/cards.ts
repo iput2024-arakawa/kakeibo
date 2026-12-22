@@ -32,6 +32,7 @@ export interface Card {
   paymentDay: number;
   paymentMonthOffset: number;
   last4: string | null;
+  emailTrackingSince: string | null;
   isActive: boolean;
   plannedCancel: boolean;
   memo: string | null;
@@ -48,6 +49,7 @@ export interface CreateCardInput {
   paymentDay: number;
   paymentMonthOffset: number;
   last4: string | null;
+  emailTrackingSince: string | null;
   plannedCancel: boolean;
   memo: string | null;
 }

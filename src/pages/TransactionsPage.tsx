@@ -1,29 +1,48 @@
+import { open } from "@tauri-apps/plugin-dialog";
 import { Fragment, useCallback, useEffect, useState, type FormEvent } from "react";
 import {
+  cancelCardCsvImport,
+  commitCardCsvImport,
+  countNeedsReviewExpenses,
   createManualExpense,
   discardExpense,
+  estimateCardCsvAlreadyRecorded,
   getMonthlyExpenseTotal,
   listCards,
   listCategories,
   listMonthlyExpenses,
+  listPendingCardCsvImports,
+  stageCardCsv,
   updateManualExpense,
   type Card,
+  type CardCsvCommitResult,
   type Category,
   type Expense,
   type MonthlyExpenses,
   type PaymentMethod,
+  type PendingCardCsvImport,
+  type TransactionStatus,
 } from "../api";
 import { ColorDot } from "../components/ColorDot";
 import {
   currentYearMonth,
+  formatCardIssuer,
+  formatCsvFoundBy,
   formatErrorMessage,
   formatPaymentMethod,
+  formatTransactionStatus,
   formatYearMonth,
   formatYen,
   shiftYearMonth,
   todayDateString,
   type YearMonth,
 } from "../utils/format";
+
+interface TransactionsPageProps {
+  csvDetectedSeq: number;
+  onNeedsReviewCountChange: (count: number) => void;
+  onNavigateReview: () => void;
+}
 
 type FormMode =
   | { kind: "closed" }
@@ -66,7 +85,24 @@ function parseYearMonthFromDate(dateStr: string): YearMonth | null {
   };
 }
 
-export function TransactionsPage() {
+function statusBadgeClass(status: TransactionStatus): string {
+  switch (status) {
+    case "PROVISIONAL":
+      return "badge badge-muted";
+    case "CONFIRMED":
+      return "badge badge-accent";
+    case "NEEDS_REVIEW":
+      return "badge badge-warning";
+    case "DISCARDED":
+      return "badge badge-muted";
+  }
+}
+
+export function TransactionsPage({
+  csvDetectedSeq,
+  onNeedsReviewCountChange,
+  onNavigateReview,
+}: TransactionsPageProps) {
   const [yearMonth, setYearMonth] = useState<YearMonth>(currentYearMonth);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>("");
   const [categories, setCategories] = useState<Category[]>([]);
@@ -93,29 +129,82 @@ export function TransactionsPage() {
   const [discardError, setDiscardError] = useState<string | null>(null);
   const [isDiscarding, setIsDiscarding] = useState<boolean>(false);
 
+  // カード CSV 取り込み待ち
+  const [pendingImports, setPendingImports] = useState<PendingCardCsvImport[]>(
+    [],
+  );
+  const [selectedImportCards, setSelectedImportCards] = useState<
+    Record<number, string>
+  >({});
+  const [estimatedRecorded, setEstimatedRecorded] = useState<
+    Record<number, number>
+  >({});
+  const [isStagingCsv, setIsStagingCsv] = useState<boolean>(false);
+  const [busyImportId, setBusyImportId] = useState<number | null>(null);
+  const [csvError, setCsvError] = useState<string | null>(null);
+  const [lastCommitResult, setLastCommitResult] = useState<{
+    fileName: string;
+    result: CardCsvCommitResult;
+  } | null>(null);
+
   const activeExpenseCategories = categories.filter((c) => c.isActive);
   const activeCards = cards.filter((c) => c.isActive);
   const filterCategoryId =
     selectedCategoryId === "" ? null : Number(selectedCategoryId);
 
+  const syncPendingSelections = useCallback(
+    (items: PendingCardCsvImport[]) => {
+      setSelectedImportCards((prev) => {
+        const next: Record<number, string> = {};
+        for (const item of items) {
+          if (prev[item.id] !== undefined) {
+            next[item.id] = prev[item.id];
+          } else {
+            next[item.id] = item.cardId !== null ? String(item.cardId) : "";
+          }
+        }
+        return next;
+      });
+      setEstimatedRecorded((prev) => {
+        const next: Record<number, number> = {};
+        for (const item of items) {
+          next[item.id] = prev[item.id] ?? item.alreadyRecordedCount;
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
   const loadData = useCallback(async () => {
     setIsLoading(true);
     setLoadError(null);
     try {
-      const [allExpenseCategories, allCards, monthly, overallTotal] =
-        await Promise.all([
-          listCategories({ kind: "EXPENSE", includeInactive: true }),
-          listCards(true),
-          listMonthlyExpenses(yearMonth.year, yearMonth.month, filterCategoryId),
-          filterCategoryId === null
-            ? Promise.resolve<number | null>(null)
-            : getMonthlyExpenseTotal(yearMonth.year, yearMonth.month),
-        ]);
+      const [
+        allExpenseCategories,
+        allCards,
+        monthly,
+        overallTotal,
+        pendingList,
+        reviewCount,
+      ] = await Promise.all([
+        listCategories({ kind: "EXPENSE", includeInactive: true }),
+        listCards(true),
+        listMonthlyExpenses(yearMonth.year, yearMonth.month, filterCategoryId),
+        filterCategoryId === null
+          ? Promise.resolve<number | null>(null)
+          : getMonthlyExpenseTotal(yearMonth.year, yearMonth.month),
+        listPendingCardCsvImports(),
+        countNeedsReviewExpenses(),
+      ]);
 
       setCategories(allExpenseCategories);
       setCards(allCards);
       setMonthlyData(monthly);
       setMonthOverallTotal(overallTotal ?? monthly.totalAmount);
+      setPendingImports(pendingList);
+      syncPendingSelections(pendingList);
+      onNeedsReviewCountChange(reviewCount);
     } catch (error: unknown) {
       setLoadError(
         formatErrorMessage(error, "明細の読み込みに失敗しました。"),
@@ -123,11 +212,111 @@ export function TransactionsPage() {
     } finally {
       setIsLoading(false);
     }
-  }, [yearMonth.year, yearMonth.month, filterCategoryId]);
+  }, [
+    yearMonth.year,
+    yearMonth.month,
+    filterCategoryId,
+    syncPendingSelections,
+    onNeedsReviewCountChange,
+  ]);
 
   useEffect(() => {
     void loadData();
-  }, [loadData]);
+  }, [loadData, csvDetectedSeq]);
+
+  const handleSelectCardCsvFile = async () => {
+    setCsvError(null);
+    setLastCommitResult(null);
+    try {
+      const selected = await open({
+        multiple: false,
+        directory: false,
+        title: "カード明細CSVを選択",
+        filters: [{ name: "CSVファイル", extensions: ["csv", "CSV"] }],
+      });
+      if (!selected || typeof selected !== "string") {
+        return;
+      }
+
+      setIsStagingCsv(true);
+      const staged = await stageCardCsv(selected);
+      const updatedList = await listPendingCardCsvImports();
+      setPendingImports(updatedList);
+      setSelectedImportCards((prev) => ({
+        ...prev,
+        [staged.id]: staged.cardId !== null ? String(staged.cardId) : "",
+      }));
+      setEstimatedRecorded((prev) => ({
+        ...prev,
+        [staged.id]: staged.alreadyRecordedCount,
+      }));
+    } catch (error: unknown) {
+      setCsvError(
+        formatErrorMessage(error, "カード明細CSVの読み込みに失敗しました。"),
+      );
+    } finally {
+      setIsStagingCsv(false);
+    }
+  };
+
+  const handleImportCardSelectionChange = async (
+    importId: number,
+    cardIdStr: string,
+  ) => {
+    setSelectedImportCards((prev) => ({ ...prev, [importId]: cardIdStr }));
+    if (cardIdStr === "") {
+      setEstimatedRecorded((prev) => ({ ...prev, [importId]: 0 }));
+      return;
+    }
+    const cardId = Number(cardIdStr);
+    if (!Number.isSafeInteger(cardId) || cardId <= 0) {
+      return;
+    }
+    try {
+      const count = await estimateCardCsvAlreadyRecorded(importId, cardId);
+      setEstimatedRecorded((prev) => ({ ...prev, [importId]: count }));
+    } catch {
+      // 推定件数の再計算失敗時は既存表示を維持する
+    }
+  };
+
+  const handleCommitCardCsv = async (item: PendingCardCsvImport) => {
+    const selectedStr = selectedImportCards[item.id] ?? "";
+    const cardId = Number(selectedStr);
+    if (!Number.isSafeInteger(cardId) || cardId <= 0) {
+      setCsvError("取り込むカードを選択してください。");
+      return;
+    }
+
+    setCsvError(null);
+    setBusyImportId(item.id);
+    try {
+      const result = await commitCardCsvImport(item.id, cardId);
+      setLastCommitResult({ fileName: item.fileName, result });
+      await loadData();
+    } catch (error: unknown) {
+      setCsvError(
+        formatErrorMessage(error, "カード明細CSVの取り込みに失敗しました。"),
+      );
+    } finally {
+      setBusyImportId(null);
+    }
+  };
+
+  const handleCancelCardCsv = async (importId: number) => {
+    setCsvError(null);
+    setBusyImportId(importId);
+    try {
+      await cancelCardCsvImport(importId);
+      await loadData();
+    } catch (error: unknown) {
+      setCsvError(
+        formatErrorMessage(error, "取り込み待ちの取り消しに失敗しました。"),
+      );
+    } finally {
+      setBusyImportId(null);
+    }
+  };
 
   const openCreateForm = () => {
     setConfirmDiscardId(null);
@@ -358,6 +547,15 @@ export function TransactionsPage() {
 
             <button
               type="button"
+              className="button button-secondary"
+              disabled={isStagingCsv}
+              onClick={() => void handleSelectCardCsvFile()}
+            >
+              {isStagingCsv ? "読み込み中..." : "カードのCSVを取り込む"}
+            </button>
+
+            <button
+              type="button"
               className="button button-primary"
               onClick={openCreateForm}
               disabled={activeExpenseCategories.length === 0}
@@ -366,6 +564,73 @@ export function TransactionsPage() {
             </button>
           </div>
         </div>
+
+        {csvError && (
+          <p className="error-text form-error" role="alert">
+            {csvError}
+          </p>
+        )}
+
+        {lastCommitResult && (
+          <div
+            className="csv-result-box csv-result-done"
+            role="status"
+            aria-label="カード明細CSV取り込み結果"
+          >
+            <div className="panel-header-row">
+              <h2 className="sub-title">
+                取り込みが完了しました: {lastCommitResult.fileName}
+              </h2>
+              <button
+                type="button"
+                className="button button-ghost button-small"
+                onClick={() => setLastCommitResult(null)}
+              >
+                閉じる
+              </button>
+            </div>
+            <p className="muted-text">
+              確定にした明細:{" "}
+              <strong>{lastCommitResult.result.confirmedCount} 件</strong> ／
+              新しく作った明細:{" "}
+              <strong>
+                {lastCommitResult.result.createdConfirmedCount +
+                  lastCommitResult.result.createdNeedsReviewCsvOnlyCount}{" "}
+                件
+              </strong>
+              (確定 {lastCommitResult.result.createdConfirmedCount} 件・要確認{" "}
+              {lastCommitResult.result.createdNeedsReviewCsvOnlyCount} 件) ／
+              要確認(メールのみ):{" "}
+              <strong>
+                {lastCommitResult.result.markedNeedsReviewEmailOnlyCount} 件
+              </strong>
+              {(lastCommitResult.result.alreadyRecordedCount > 0 ||
+                lastCommitResult.result.matchedManualCount > 0) && (
+                <>
+                  {" "}
+                  ／ 重複・手入力対応スキップ:{" "}
+                  <strong>
+                    {lastCommitResult.result.alreadyRecordedCount +
+                      lastCommitResult.result.matchedManualCount}{" "}
+                    件
+                  </strong>
+                </>
+              )}
+            </p>
+            {(lastCommitResult.result.createdNeedsReviewCsvOnlyCount > 0 ||
+              lastCommitResult.result.markedNeedsReviewEmailOnlyCount > 0) && (
+              <div className="form-actions">
+                <button
+                  type="button"
+                  className="button button-small button-secondary"
+                  onClick={onNavigateReview}
+                >
+                  要確認画面で確認する
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="monthly-summary-strip">
           <div className="summary-metric">
@@ -394,6 +659,175 @@ export function TransactionsPage() {
           </div>
         </div>
       </section>
+
+      {pendingImports.length > 0 && (
+        <section
+          className="panel pending-panel"
+          aria-label="カード明細CSVの取り込み待ち"
+        >
+          <div className="panel-header-row">
+            <div>
+              <h2 className="panel-title">
+                取り込み待ちのカード明細CSV ({pendingImports.length}件)
+              </h2>
+              <p className="muted-text section-subnote">
+                内容と対象カードを確認してから「取り込む」を押してください。
+              </p>
+            </div>
+          </div>
+
+          <ul className="pending-deposit-list">
+            {pendingImports.map((item) => {
+              const selectedCardId = selectedImportCards[item.id] ?? "";
+              const isBusy = busyImportId === item.id;
+              const recordedEstimate =
+                estimatedRecorded[item.id] ?? item.alreadyRecordedCount;
+
+              // 該当会社の有効カードを先頭に並べる
+              const matchingIssuerCards = activeCards.filter(
+                (c) => c.issuer === item.issuer,
+              );
+              const otherActiveCards = activeCards.filter(
+                (c) => c.issuer !== item.issuer,
+              );
+              const inactiveCards = cards.filter((c) => !c.isActive);
+
+              return (
+                <li key={item.id} className="csv-result-box">
+                  <div className="panel-header-row">
+                    <div className="card-summary-title-group">
+                      <strong className="card-summary-name">
+                        {item.fileName}
+                      </strong>
+                      <span className="badge badge-accent">
+                        {formatCardIssuer(item.issuer)}
+                      </span>
+                      <span className="badge badge-neutral">
+                        {formatCsvFoundBy(item.foundBy)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="card-metrics-grid">
+                    <div className="card-metric">
+                      <span className="card-metric-label">期間</span>
+                      <span className="card-metric-sub">
+                        {item.periodStart && item.periodEnd
+                          ? `${item.periodStart} 〜 ${item.periodEnd}`
+                          : "対象行なし"}
+                      </span>
+                    </div>
+                    <div className="card-metric">
+                      <span className="card-metric-label">件数・合計</span>
+                      <span className="card-metric-value">
+                        {formatYen(item.totalAmount)}
+                      </span>
+                      <span className="card-metric-sub">
+                        {item.rowCount} 件
+                      </span>
+                    </div>
+                    <div className="card-metric">
+                      <span className="card-metric-label">
+                        読み飛ばし・対象外
+                      </span>
+                      <span className="card-metric-sub">
+                        読み飛ばし {item.skippedRowCount} 行 ／ 0円以下(返金など){" "}
+                        {item.nonPositiveRowCount} 件
+                      </span>
+                    </div>
+                    <div className="card-metric">
+                      <span className="card-metric-label">
+                        すでに取り込み済みと思われる件数
+                      </span>
+                      <span className="card-metric-value">
+                        {selectedCardId ? `${recordedEstimate} 件` : "カード選択後に計算"}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="pending-card-import-controls">
+                    <div className="form-field pending-card-select-field">
+                      <label
+                        className="field-label"
+                        htmlFor={`pending-card-select-${item.id}`}
+                      >
+                        取り込むカード <span className="required-mark">*</span>
+                      </label>
+                      <select
+                        id={`pending-card-select-${item.id}`}
+                        className="select-input"
+                        value={selectedCardId}
+                        disabled={isBusy}
+                        onChange={(e) =>
+                          void handleImportCardSelectionChange(
+                            item.id,
+                            e.target.value,
+                          )
+                        }
+                      >
+                        <option value="">
+                          {cards.length === 0
+                            ? "先にカード画面でカードを登録してください"
+                            : "カードを選択してください"}
+                        </option>
+                        {matchingIssuerCards.length > 0 && (
+                          <optgroup
+                            label={`${formatCardIssuer(item.issuer)}の有効カード`}
+                          >
+                            {matchingIssuerCards.map((c) => (
+                              <option key={c.id} value={String(c.id)}>
+                                {c.name}
+                                {c.last4 ? ` (****${c.last4})` : ""}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {otherActiveCards.length > 0 && (
+                          <optgroup label="その他の有効カード">
+                            {otherActiveCards.map((c) => (
+                              <option key={c.id} value={String(c.id)}>
+                                {c.name} ({formatCardIssuer(c.issuer)})
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {inactiveCards.length > 0 && (
+                          <optgroup label="無効なカード">
+                            {inactiveCards.map((c) => (
+                              <option key={c.id} value={String(c.id)}>
+                                {c.name} (無効)
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </select>
+                    </div>
+
+                    <div className="row-actions">
+                      <button
+                        type="button"
+                        className="button button-primary"
+                        disabled={isBusy || selectedCardId === ""}
+                        onClick={() => void handleCommitCardCsv(item)}
+                      >
+                        {isBusy ? "取り込み中..." : "取り込む"}
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-secondary"
+                        disabled={isBusy}
+                        onClick={() => void handleCancelCardCsv(item.id)}
+                      >
+                        取り消す
+                      </button>
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
 
       {formMode.kind !== "closed" && (
         <section
@@ -643,6 +1077,7 @@ export function TransactionsPage() {
               <thead>
                 <tr>
                   <th>日付</th>
+                  <th>状態</th>
                   <th>店名</th>
                   <th>カテゴリ</th>
                   <th className="col-numeric">金額</th>
@@ -654,10 +1089,27 @@ export function TransactionsPage() {
                 {monthlyData.items.map((item) => {
                   const isConfirming = confirmDiscardId === item.id;
                   const canEdit = item.source === "MANUAL";
+                  const isProvisional = item.status === "PROVISIONAL";
                   return (
                     <Fragment key={item.id}>
-                      <tr>
+                      <tr
+                        className={
+                          isProvisional ? "expense-row-provisional" : undefined
+                        }
+                      >
                         <td className="col-date">{item.usedOn}</td>
+                        <td>
+                          <span
+                            className={
+                              item.status === "NEEDS_REVIEW" &&
+                              item.reviewReason === "CSV_ONLY"
+                                ? "badge badge-danger"
+                                : statusBadgeClass(item.status)
+                            }
+                          >
+                            {formatTransactionStatus(item.status)}
+                          </span>
+                        </td>
                         <td>
                           <div className="shop-cell">
                             <span className="shop-name">{item.shopName}</span>
@@ -709,7 +1161,7 @@ export function TransactionsPage() {
                       </tr>
                       {isConfirming && (
                         <tr className="confirm-row">
-                          <td colSpan={6}>
+                          <td colSpan={7}>
                             <div className="inline-confirm" role="alertdialog" aria-label="明細取り消しの確認">
                               <span className="inline-confirm-text">
                                 「{item.shopName}」({formatYen(item.amount)})

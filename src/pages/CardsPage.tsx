@@ -58,6 +58,7 @@ interface CardFormValues {
   paymentDay: string;
   paymentMonthOffset: string;
   last4: string;
+  emailTrackingSince: string;
   plannedCancel: boolean;
   memo: string;
 }
@@ -101,6 +102,7 @@ function buildCardFormFromPreset(preset: CardPreset): CardFormValues {
     paymentDay: String(preset.paymentDay),
     paymentMonthOffset: String(preset.paymentMonthOffset),
     last4: "",
+    emailTrackingSince: "",
     plannedCancel: false,
     memo: "",
   };
@@ -130,6 +132,7 @@ export function CardsPage() {
     paymentDay: "27",
     paymentMonthOffset: "1",
     last4: "",
+    emailTrackingSince: "",
     plannedCancel: false,
     memo: "",
   });
@@ -200,6 +203,7 @@ export function CardsPage() {
         paymentDay: "27",
         paymentMonthOffset: "1",
         last4: "",
+        emailTrackingSince: "",
         plannedCancel: false,
         memo: "",
       });
@@ -218,6 +222,7 @@ export function CardsPage() {
       paymentDay: String(card.paymentDay),
       paymentMonthOffset: String(card.paymentMonthOffset),
       last4: card.last4 ?? "",
+      emailTrackingSince: card.emailTrackingSince ?? "",
       plannedCancel: card.plannedCancel,
       memo: card.memo ?? "",
     });
@@ -289,6 +294,10 @@ export function CardsPage() {
       paymentDay: Number(cardForm.paymentDay),
       paymentMonthOffset: Number(cardForm.paymentMonthOffset),
       last4: trimmedLast4.length > 0 ? trimmedLast4 : null,
+      emailTrackingSince:
+        cardForm.emailTrackingSince.trim().length > 0
+          ? cardForm.emailTrackingSince.trim()
+          : null,
       plannedCancel: cardForm.plannedCancel,
       memo: cardForm.memo.trim().length > 0 ? cardForm.memo.trim() : null,
     };
@@ -709,6 +718,46 @@ export function CardsPage() {
               </div>
 
               <div className="form-field form-field-full">
+                <label
+                  className="field-label"
+                  htmlFor="card-email-tracking-since"
+                >
+                  利用通知メールを取り込み始めた日(任意)
+                </label>
+                <div className="input-with-action">
+                  <input
+                    id="card-email-tracking-since"
+                    type="date"
+                    className="text-input"
+                    value={cardForm.emailTrackingSince}
+                    onChange={(e) =>
+                      setCardForm((prev) => ({
+                        ...prev,
+                        emailTrackingSince: e.target.value,
+                      }))
+                    }
+                  />
+                  {cardForm.emailTrackingSince && (
+                    <button
+                      type="button"
+                      className="button button-secondary button-small"
+                      onClick={() =>
+                        setCardForm((prev) => ({
+                          ...prev,
+                          emailTrackingSince: "",
+                        }))
+                      }
+                    >
+                      クリア
+                    </button>
+                  )}
+                </div>
+                <span className="field-help">
+                  この日以降の利用で、メールが届いていないCSV明細を「要確認」にします。空欄ならメールでは追っていないカードとして扱います。
+                </span>
+              </div>
+
+              <div className="form-field form-field-full">
                 <label className="checkbox-inline">
                   <input
                     type="checkbox"
@@ -830,6 +879,9 @@ export function CardsPage() {
                     card.paymentDay,
                     card.paymentMonthOffset,
                   )}
+                  {card.emailTrackingSince
+                    ? ` ・ メール追跡開始: ${card.emailTrackingSince}`
+                    : " ・ メール追跡なし"}
                 </p>
 
                 <div className="card-metrics-grid">
@@ -1135,6 +1187,46 @@ export function CardsPage() {
                   </p>
                 </div>
               )}
+
+              <div className="form-field form-field-full">
+                <label
+                  className="field-label"
+                  htmlFor="card-email-tracking-since"
+                >
+                  利用通知メールを取り込み始めた日(任意)
+                </label>
+                <div className="input-with-action">
+                  <input
+                    id="card-email-tracking-since"
+                    type="date"
+                    className="text-input"
+                    value={cardForm.emailTrackingSince}
+                    onChange={(e) =>
+                      setCardForm((prev) => ({
+                        ...prev,
+                        emailTrackingSince: e.target.value,
+                      }))
+                    }
+                  />
+                  {cardForm.emailTrackingSince && (
+                    <button
+                      type="button"
+                      className="button button-secondary button-small"
+                      onClick={() =>
+                        setCardForm((prev) => ({
+                          ...prev,
+                          emailTrackingSince: "",
+                        }))
+                      }
+                    >
+                      クリア
+                    </button>
+                  )}
+                </div>
+                <span className="field-help">
+                  この日以降の利用で、メールが届いていないCSV明細を「要確認」にします。空欄ならメールでは追っていないカードとして扱います。
+                </span>
+              </div>
 
               <div className="form-field form-field-full">
                 <label className="checkbox-inline">

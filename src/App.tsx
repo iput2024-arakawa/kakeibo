@@ -1,15 +1,24 @@
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
-import { countPendingDeposits, getAppInfo, type AppInfo } from "./api";
+import {
+  countNeedsReviewExpenses,
+  countPendingDeposits,
+  getAppInfo,
+  type AppInfo,
+  type CsvDetectedPayload,
+} from "./api";
 import { CardsPage } from "./pages/CardsPage";
 import { HomePage } from "./pages/HomePage";
 import { IncomesPage } from "./pages/IncomesPage";
+import { ReviewPage } from "./pages/ReviewPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TransactionsPage } from "./pages/TransactionsPage";
-import { formatErrorMessage } from "./utils/format";
+import { formatCardIssuer, formatErrorMessage } from "./utils/format";
 
 type PageId =
   | "home"
   | "transactions"
+  | "review"
   | "incomes"
   | "cards"
   | "analytics"
@@ -23,6 +32,7 @@ interface NavItem {
 const NAV_ITEMS: readonly NavItem[] = [
   { id: "home", label: "ホーム" },
   { id: "transactions", label: "明細" },
+  { id: "review", label: "要確認" },
   { id: "incomes", label: "収入" },
   { id: "cards", label: "カード" },
   { id: "analytics", label: "分析" },
@@ -40,11 +50,23 @@ export function App() {
     status: "loading",
   });
   const [pendingDepositCount, setPendingDepositCount] = useState<number>(0);
+  const [needsReviewCount, setNeedsReviewCount] = useState<number>(0);
+  const [detectedCsvBanner, setDetectedCsvBanner] =
+    useState<CsvDetectedPayload | null>(null);
+  const [csvDetectedSeq, setCsvDetectedSeq] = useState<number>(0);
 
-  const refreshPendingDepositCount = useCallback(() => {
+  const refreshBadgeCounts = useCallback(() => {
     countPendingDeposits()
       .then((count) => {
         setPendingDepositCount(count);
+      })
+      .catch(() => {
+        // ナビゲーションバッジ取得失敗時は既存表示を維持する
+      });
+
+    countNeedsReviewExpenses()
+      .then((count) => {
+        setNeedsReviewCount(count);
       })
       .catch(() => {
         // ナビゲーションバッジ取得失敗時は既存表示を維持する
@@ -82,14 +104,55 @@ export function App() {
         // 初期取得失敗時は 0 のままにする
       });
 
+    countNeedsReviewExpenses()
+      .then((count) => {
+        if (!cancelled) {
+          setNeedsReviewCount(count);
+        }
+      })
+      .catch(() => {
+        // 初期取得失敗時は 0 のままにする
+      });
+
     return () => {
       cancelled = true;
     };
   }, []);
 
+  // フォルダ監視からの新しい CSV 検出イベントを受信する
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+
+    void listen<CsvDetectedPayload>("csv-detected", (event) => {
+      if (disposed) {
+        return;
+      }
+      setDetectedCsvBanner(event.payload);
+      setCsvDetectedSeq((seq) => seq + 1);
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // イベントリスナー登録失敗時は無視(Tauri 外プレビュー時など)
+      });
+
+    return () => {
+      disposed = true;
+      if (unlisten) {
+        unlisten();
+      }
+    };
+  }, []);
+
   const handleSelectPage = (page: PageId) => {
     setActivePage(page);
-    refreshPendingDepositCount();
+    refreshBadgeCounts();
   };
 
   const currentNav =
@@ -105,7 +168,10 @@ export function App() {
           <ul className="nav-list">
             {NAV_ITEMS.map((item) => {
               const isActive = item.id === activePage;
-              const showBadge = item.id === "incomes" && pendingDepositCount > 0;
+              const showIncomeBadge =
+                item.id === "incomes" && pendingDepositCount > 0;
+              const showReviewBadge =
+                item.id === "review" && needsReviewCount > 0;
               return (
                 <li key={item.id}>
                   <button
@@ -115,7 +181,15 @@ export function App() {
                     onClick={() => handleSelectPage(item.id)}
                   >
                     <span>{item.label}</span>
-                    {showBadge && (
+                    {showReviewBadge && (
+                      <span
+                        className="nav-badge nav-badge-danger"
+                        aria-label={`要確認の明細 ${needsReviewCount}件`}
+                      >
+                        {needsReviewCount}
+                      </span>
+                    )}
+                    {showIncomeBadge && (
                       <span
                         className="nav-badge"
                         aria-label={`未確認の入金 ${pendingDepositCount}件`}
@@ -132,6 +206,45 @@ export function App() {
       </aside>
 
       <main className="content">
+        {detectedCsvBanner && (
+          <div className="csv-detected-banner" role="status">
+            <div className="csv-detected-banner-text">
+              <strong>新しいCSVが見つかりました</strong>
+              <span>
+                {detectedCsvBanner.kind === "CARD"
+                  ? `${detectedCsvBanner.issuer ? formatCardIssuer(detectedCsvBanner.issuer) : "カード"}の明細CSV`
+                  : "ゆうちょ銀行の入出金明細CSV"}
+                : {detectedCsvBanner.fileName}
+              </span>
+            </div>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="button button-small button-primary"
+                onClick={() => {
+                  const target: PageId =
+                    detectedCsvBanner.kind === "CARD"
+                      ? "transactions"
+                      : "incomes";
+                  setDetectedCsvBanner(null);
+                  handleSelectPage(target);
+                }}
+              >
+                {detectedCsvBanner.kind === "CARD"
+                  ? "明細で確認する"
+                  : "収入で確認する"}
+              </button>
+              <button
+                type="button"
+                className="button button-small button-ghost"
+                onClick={() => setDetectedCsvBanner(null)}
+              >
+                閉じる
+              </button>
+            </div>
+          </div>
+        )}
+
         <header className="page-header">
           <h1 className="page-title">{currentNav.label}</h1>
         </header>
@@ -144,14 +257,27 @@ export function App() {
             onNavigateCards={() => handleSelectPage("cards")}
           />
         )}
-        {activePage === "transactions" && <TransactionsPage />}
+        {activePage === "transactions" && (
+          <TransactionsPage
+            csvDetectedSeq={csvDetectedSeq}
+            onNeedsReviewCountChange={setNeedsReviewCount}
+            onNavigateReview={() => handleSelectPage("review")}
+          />
+        )}
+        {activePage === "review" && (
+          <ReviewPage onNeedsReviewCountChange={setNeedsReviewCount} />
+        )}
         {activePage === "incomes" && (
-          <IncomesPage onPendingCountChange={setPendingDepositCount} />
+          <IncomesPage
+            csvDetectedSeq={csvDetectedSeq}
+            onPendingCountChange={setPendingDepositCount}
+          />
         )}
         {activePage === "cards" && <CardsPage />}
         {activePage === "settings" && <SettingsPage />}
         {activePage !== "home" &&
           activePage !== "transactions" &&
+          activePage !== "review" &&
           activePage !== "incomes" &&
           activePage !== "cards" &&
           activePage !== "settings" && (

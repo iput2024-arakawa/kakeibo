@@ -5,6 +5,7 @@ import type {
   IncomeStatus,
   LoanKind,
   PaymentMethod,
+  TransactionStatus,
   UpcomingPaymentKind,
 } from "../api";
 
@@ -155,6 +156,30 @@ export function formatUpcomingPaymentKind(kind: UpcomingPaymentKind): string {
       return "ローン";
     case "INSTALLMENT":
       return "分割払い";
+  }
+}
+
+/** 支出明細状態の画面表示ラベル。 */
+export function formatTransactionStatus(status: TransactionStatus): string {
+  switch (status) {
+    case "PROVISIONAL":
+      return "暫定";
+    case "CONFIRMED":
+      return "確定";
+    case "NEEDS_REVIEW":
+      return "要確認";
+    case "DISCARDED":
+      return "取消";
+  }
+}
+
+/** CSV 検出元の表示ラベル。 */
+export function formatCsvFoundBy(foundBy: "MANUAL" | "WATCHER"): string {
+  switch (foundBy) {
+    case "MANUAL":
+      return "手動選択";
+    case "WATCHER":
+      return "フォルダ監視";
   }
 }
 

@@ -122,6 +122,35 @@ impl TransactionStatus {
     }
 }
 
+/// 明細が要確認(`NEEDS_REVIEW`)になった理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ReviewReason {
+    /// 明細CSVにのみあり、利用通知メールが届いていない(不正利用の疑い)。
+    CsvOnly,
+    /// 利用通知メールはあるが、対象期間の明細CSVに見つからない。
+    EmailOnly,
+}
+
+impl ReviewReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CsvOnly => "CSV_ONLY",
+            Self::EmailOnly => "EMAIL_ONLY",
+        }
+    }
+
+    pub(crate) fn parse_db(raw: &str) -> Result<Self> {
+        match raw {
+            "CSV_ONLY" => Ok(Self::CsvOnly),
+            "EMAIL_ONLY" => Ok(Self::EmailOnly),
+            _ => Err(KakeiboError::DataIntegrity(
+                "要確認の理由の値が不正です。".to_string(),
+            )),
+        }
+    }
+}
+
 /// 支出明細(カテゴリ名・色を含む)。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Expense {
@@ -138,6 +167,8 @@ pub struct Expense {
     pub card_name: Option<String>,
     pub source: TransactionSource,
     pub status: TransactionStatus,
+    pub review_reason: Option<ReviewReason>,
+    pub card_csv_import_id: Option<i64>,
     pub memo: Option<String>,
     pub created_at: DateTime<FixedOffset>,
     pub updated_at: DateTime<FixedOffset>,
@@ -193,6 +224,8 @@ struct ExpenseRow {
     card_name: Option<String>,
     source: String,
     status: String,
+    review_reason: Option<String>,
+    card_csv_import_id: Option<i64>,
     memo: Option<String>,
     created_at: String,
     updated_at: String,
@@ -205,6 +238,10 @@ impl TryFrom<ExpenseRow> for Expense {
     fn try_from(row: ExpenseRow) -> Result<Self> {
         let discarded_at = match row.discarded_at {
             Some(raw) => Some(parse_datetime_db(&raw)?),
+            None => None,
+        };
+        let review_reason = match row.review_reason {
+            Some(raw) => Some(ReviewReason::parse_db(&raw)?),
             None => None,
         };
         Ok(Self {
@@ -221,6 +258,8 @@ impl TryFrom<ExpenseRow> for Expense {
             card_name: row.card_name,
             source: TransactionSource::parse_db(&row.source)?,
             status: TransactionStatus::parse_db(&row.status)?,
+            review_reason,
+            card_csv_import_id: row.card_csv_import_id,
             memo: row.memo,
             created_at: parse_datetime_db(&row.created_at)?,
             updated_at: parse_datetime_db(&row.updated_at)?,
@@ -357,7 +396,8 @@ async fn validate_expense_fields(
 const SELECT_EXPENSE_COLUMNS: &str = "SELECT \
     t.id, t.used_on, t.amount, t.shop_name, t.shop_name_normalized, \
     t.category_id, c.name AS category_name, c.color AS category_color, \
-    t.payment_method, t.card_id, card.name AS card_name, t.source, t.status, t.memo, \
+    t.payment_method, t.card_id, card.name AS card_name, t.source, t.status, \
+    t.review_reason, t.card_csv_import_id, t.memo, \
     t.created_at, t.updated_at, t.discarded_at \
 FROM transactions t \
 INNER JOIN categories c ON c.id = t.category_id \
@@ -490,6 +530,58 @@ pub async fn discard_expense(pool: &SqlitePool, id: i64) -> Result<Expense> {
     )
     .bind(TransactionStatus::Discarded.as_str())
     .bind(&now)
+    .bind(&now)
+    .bind(id)
+    .execute(pool)
+    .await?;
+
+    get_expense(pool, id).await
+}
+
+/// 要確認(`NEEDS_REVIEW`)の支出明細一覧を返す。
+///
+/// 不正利用の疑い(`CSV_ONLY`)を優先して上に並べ、その中は利用日の新しい順・ID 降順にする。
+pub async fn list_needs_review_expenses(pool: &SqlitePool) -> Result<Vec<Expense>> {
+    let query = format!(
+        "{SELECT_EXPENSE_COLUMNS} \
+         WHERE t.status = ? \
+         ORDER BY CASE WHEN t.review_reason = ? THEN 0 ELSE 1 END ASC, \
+                  t.used_on DESC, t.id DESC"
+    );
+    let rows: Vec<ExpenseRow> = sqlx::query_as(&query)
+        .bind(TransactionStatus::NeedsReview.as_str())
+        .bind(ReviewReason::CsvOnly.as_str())
+        .fetch_all(pool)
+        .await?;
+
+    rows.into_iter().map(Expense::try_from).collect()
+}
+
+/// 要確認(`NEEDS_REVIEW`)の支出明細件数を返す。
+pub async fn count_needs_review_expenses(pool: &SqlitePool) -> Result<i64> {
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM transactions WHERE status = ?")
+        .bind(TransactionStatus::NeedsReview.as_str())
+        .fetch_one(pool)
+        .await?;
+    Ok(count)
+}
+
+/// 要確認(`NEEDS_REVIEW`)の支出明細を「確定(`CONFIRMED`)」にする。
+pub async fn confirm_review_expense(pool: &SqlitePool, id: i64) -> Result<Expense> {
+    let existing = get_expense(pool, id).await?;
+    if existing.status != TransactionStatus::NeedsReview {
+        return Err(KakeiboError::Conflict(
+            "確定できるのは要確認の明細だけです。".to_string(),
+        ));
+    }
+
+    let now = format_datetime(now_jst());
+    sqlx::query(
+        "UPDATE transactions \
+         SET status = ?, review_reason = NULL, updated_at = ? \
+         WHERE id = ?",
+    )
+    .bind(TransactionStatus::Confirmed.as_str())
     .bind(&now)
     .bind(id)
     .execute(pool)
@@ -746,6 +838,7 @@ mod tests {
                 payment_day: 27,
                 payment_month_offset: 1,
                 last4: Some("1111".to_string()),
+                email_tracking_since: None,
                 planned_cancel: false,
                 memo: None,
             },
@@ -1103,5 +1196,84 @@ mod tests {
             .await
             .expect_err("13月はエラー");
         assert!(matches!(bad_month, KakeiboError::Validation(_)));
+    }
+
+    #[tokio::test]
+    async fn lists_counts_and_confirms_needs_review_expenses() {
+        let pool = open_in_memory().await.expect("メモリDBを開けること");
+        let food_id = first_category_id(&pool, CategoryKind::Expense).await;
+        let now = format_datetime(now_jst());
+
+        let rakuten = create_card(
+            &pool,
+            CreateCardInput {
+                name: "楽天カード".to_string(),
+                issuer: CardIssuer::Rakuten,
+                kind: CardKind::Credit,
+                closing_day: 31,
+                payment_day: 27,
+                payment_month_offset: 1,
+                last4: None,
+                email_tracking_since: None,
+                planned_cancel: false,
+                memo: None,
+            },
+        )
+        .await
+        .expect("カード作成");
+
+        // EMAIL_ONLY (日付が新しい)
+        sqlx::query(
+            "INSERT INTO transactions (\
+                used_on, amount, shop_name, shop_name_normalized, category_id, \
+                payment_method, card_id, source, status, review_reason, memo, \
+                created_at, updated_at, discarded_at\
+             ) VALUES ('2026-12-20', 1500, 'メール店', 'メール店', ?, 'CARD', ?, 'EMAIL', 'NEEDS_REVIEW', 'EMAIL_ONLY', NULL, ?, ?, NULL)",
+        )
+        .bind(food_id)
+        .bind(rakuten.id)
+        .bind(&now)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .expect("EMAIL_ONLY挿入");
+
+        // CSV_ONLY (日付は少し古いが優先表示されること)
+        let csv_only_res = sqlx::query(
+            "INSERT INTO transactions (\
+                used_on, amount, shop_name, shop_name_normalized, category_id, \
+                payment_method, card_id, source, status, review_reason, memo, \
+                created_at, updated_at, discarded_at\
+             ) VALUES ('2026-12-10', 9800, '不明な店舗', '不明な店舗', ?, 'CARD', ?, 'CSV', 'NEEDS_REVIEW', 'CSV_ONLY', NULL, ?, ?, NULL)",
+        )
+        .bind(food_id)
+        .bind(rakuten.id)
+        .bind(&now)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .expect("CSV_ONLY挿入");
+        let csv_only_id = csv_only_res.last_insert_rowid();
+
+        assert_eq!(count_needs_review_expenses(&pool).await.expect("件数"), 2);
+
+        let list = list_needs_review_expenses(&pool).await.expect("要確認一覧");
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, csv_only_id);
+        assert_eq!(list[0].review_reason, Some(ReviewReason::CsvOnly));
+        assert_eq!(list[1].review_reason, Some(ReviewReason::EmailOnly));
+
+        let confirmed = confirm_review_expense(&pool, csv_only_id)
+            .await
+            .expect("確定にできること");
+        assert_eq!(confirmed.status, TransactionStatus::Confirmed);
+        assert_eq!(confirmed.review_reason, None);
+        assert_eq!(count_needs_review_expenses(&pool).await.expect("件数"), 1);
+
+        // すでに確定済みの明細は confirm_review_expense できない
+        let err = confirm_review_expense(&pool, csv_only_id)
+            .await
+            .expect_err("確定済みはエラー");
+        assert!(matches!(err, KakeiboError::Conflict(_)));
     }
 }

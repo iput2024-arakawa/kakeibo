@@ -100,7 +100,7 @@ mod tests {
         let version = schema_version(&pool)
             .await
             .expect("スキーマバージョンを取得できること");
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
 
         let missing = get_setting(&pool, "theme")
             .await
@@ -159,6 +159,6 @@ mod tests {
         let version = schema_version(&pool)
             .await
             .expect("スキーマバージョンを取得できること");
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
     }
 }

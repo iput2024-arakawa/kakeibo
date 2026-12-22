@@ -128,6 +128,18 @@ export interface BankCsvPreview {
   latestBalanceOn: string | null;
 }
 
+/** 銀行 CSV の検出元。 */
+export type BankCsvFoundBy = "MANUAL" | "WATCHER";
+
+/** フォルダ監視などで検出した銀行 CSV の取り込み待ち。 */
+export interface PendingBankCsvImport {
+  id: number;
+  bankAccountId: number;
+  foundBy: BankCsvFoundBy;
+  createdAt: string;
+  preview: BankCsvPreview;
+}
+
 /** 銀行 CSV の本取り込み結果。 */
 export interface BankImportResult {
   importId: number;
@@ -299,4 +311,27 @@ export async function resolveDepositAsIgnored(
   input: ResolveDepositAsIgnoredInput,
 ): Promise<void> {
   return invoke<void>("resolve_deposit_as_ignored", { input });
+}
+
+/** 取り込み待ちの銀行 CSV 一覧を取得する。 */
+export async function listPendingBankCsvImports(): Promise<
+  PendingBankCsvImport[]
+> {
+  return invoke<PendingBankCsvImport[]>("list_pending_bank_csv_imports");
+}
+
+/** 取り込み待ちの銀行 CSV を本取り込みする。 */
+export async function commitPendingBankCsvImport(
+  pendingImportId: number,
+): Promise<BankImportResult> {
+  return invoke<BankImportResult>("commit_pending_bank_csv_import", {
+    pendingImportId,
+  });
+}
+
+/** 取り込み待ちの銀行 CSV を取り消す。 */
+export async function cancelPendingBankCsvImport(
+  pendingImportId: number,
+): Promise<void> {
+  return invoke<void>("cancel_pending_bank_csv_import", { pendingImportId });
 }

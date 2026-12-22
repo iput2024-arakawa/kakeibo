@@ -1,6 +1,8 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { Fragment, useCallback, useEffect, useState, type FormEvent } from "react";
 import {
+  cancelPendingBankCsvImport,
+  commitPendingBankCsvImport,
   createManualIncome,
   createRecurringIncome,
   discardIncome,
@@ -8,6 +10,7 @@ import {
   importBankCsv,
   listCategories,
   listMonthlyIncomes,
+  listPendingBankCsvImports,
   listPendingDeposits,
   listRecurringIncomes,
   previewBankCsv,
@@ -22,12 +25,14 @@ import {
   type Category,
   type Income,
   type MonthlyIncomes,
+  type PendingBankCsvImport,
   type PendingDeposit,
   type RecurringIncome,
 } from "../api";
 import { ColorDot } from "../components/ColorDot";
 import {
   currentYearMonth,
+  formatCsvFoundBy,
   formatDayOfMonth,
   formatErrorMessage,
   formatIncomeStatus,
@@ -40,6 +45,7 @@ import {
 } from "../utils/format";
 
 interface IncomesPageProps {
+  csvDetectedSeq: number;
   onPendingCountChange: (count: number) => void;
 }
 
@@ -108,11 +114,18 @@ function parseYearMonthFromDate(dateStr: string): YearMonth | null {
   };
 }
 
-export function IncomesPage({ onPendingCountChange }: IncomesPageProps) {
+export function IncomesPage({
+  csvDetectedSeq,
+  onPendingCountChange,
+}: IncomesPageProps) {
   const [yearMonth, setYearMonth] = useState<YearMonth>(currentYearMonth);
   const [categories, setCategories] = useState<Category[]>([]);
   const [monthlyData, setMonthlyData] = useState<MonthlyIncomes | null>(null);
   const [pendingDeposits, setPendingDeposits] = useState<PendingDeposit[]>([]);
+  const [pendingBankCsvs, setPendingBankCsvs] = useState<
+    PendingBankCsvImport[]
+  >([]);
+  const [busyPendingCsvId, setBusyPendingCsvId] = useState<number | null>(null);
   const [recurringIncomes, setRecurringIncomes] = useState<RecurringIncome[]>(
     [],
   );
@@ -191,18 +204,25 @@ export function IncomesPage({ onPendingCountChange }: IncomesPageProps) {
         if (ensurePlanned) {
           await ensurePlannedIncomes();
         }
-        const [allIncomeCategories, monthly, pending, recurring] =
-          await Promise.all([
-            listCategories({ kind: "INCOME", includeInactive: true }),
-            listMonthlyIncomes(yearMonth.year, yearMonth.month),
-            listPendingDeposits(),
-            listRecurringIncomes(showInactiveRecurring),
-          ]);
+        const [
+          allIncomeCategories,
+          monthly,
+          pending,
+          recurring,
+          stagedBankCsvs,
+        ] = await Promise.all([
+          listCategories({ kind: "INCOME", includeInactive: true }),
+          listMonthlyIncomes(yearMonth.year, yearMonth.month),
+          listPendingDeposits(),
+          listRecurringIncomes(showInactiveRecurring),
+          listPendingBankCsvImports(),
+        ]);
 
         setCategories(allIncomeCategories);
         setMonthlyData(monthly);
         setPendingDeposits(pending);
         setRecurringIncomes(recurring);
+        setPendingBankCsvs(stagedBankCsvs);
         onPendingCountChange(pending.length);
       } catch (error: unknown) {
         setLoadError(
@@ -218,7 +238,7 @@ export function IncomesPage({ onPendingCountChange }: IncomesPageProps) {
   // 画面を開いたときに今月・来月の予定を自動生成し、データを読み込む
   useEffect(() => {
     void loadData(true);
-  }, [loadData]);
+  }, [loadData, csvDetectedSeq]);
 
   // 未確認入金の各行ドラフト初期化
   useEffect(() => {
@@ -414,6 +434,38 @@ export function IncomesPage({ onPendingCountChange }: IncomesPageProps) {
     } catch (error: unknown) {
       setCsvFlow({ stage: "preview", filePath, preview });
       setCsvError(formatErrorMessage(error, "CSV の取り込みに失敗しました。"));
+    }
+  };
+
+  // フォルダ監視などで取り込み待ちになっている銀行 CSV の本取り込み・取り消し
+  const handleCommitPendingBankCsv = async (item: PendingBankCsvImport) => {
+    setCsvError(null);
+    setBusyPendingCsvId(item.id);
+    try {
+      const result = await commitPendingBankCsvImport(item.id);
+      setCsvFlow({ stage: "done", fileName: item.preview.fileName, result });
+      await loadData(false);
+    } catch (error: unknown) {
+      setCsvError(
+        formatErrorMessage(error, "取り込み待ちの銀行CSVの取り込みに失敗しました。"),
+      );
+    } finally {
+      setBusyPendingCsvId(null);
+    }
+  };
+
+  const handleCancelPendingBankCsv = async (pendingId: number) => {
+    setCsvError(null);
+    setBusyPendingCsvId(pendingId);
+    try {
+      await cancelPendingBankCsvImport(pendingId);
+      await loadData(false);
+    } catch (error: unknown) {
+      setCsvError(
+        formatErrorMessage(error, "取り込み待ちの銀行CSVの取り消しに失敗しました。"),
+      );
+    } finally {
+      setBusyPendingCsvId(null);
     }
   };
 
@@ -809,6 +861,119 @@ export function IncomesPage({ onPendingCountChange }: IncomesPageProps) {
           </div>
         )}
       </section>
+
+      {/* フォルダ監視などで検出したゆうちょ CSV の取り込み待ち */}
+      {pendingBankCsvs.length > 0 && (
+        <section
+          className="panel pending-panel"
+          aria-label="取り込み待ちのゆうちょ銀行CSV"
+        >
+          <div className="panel-header-row">
+            <div>
+              <h2 className="panel-title">
+                取り込み待ちの銀行CSV ({pendingBankCsvs.length}件)
+              </h2>
+              <p className="muted-text section-subnote">
+                フォルダ監視で見つかったゆうちょ銀行の入出金明細CSVです。内容を確認してから取り込んでください。
+              </p>
+            </div>
+          </div>
+
+          <ul className="pending-deposit-list">
+            {pendingBankCsvs.map((item) => {
+              const isBusy = busyPendingCsvId === item.id;
+              return (
+                <li key={item.id} className="csv-result-box">
+                  <div className="panel-header-row">
+                    <div className="card-summary-title-group">
+                      <strong className="card-summary-name">
+                        {item.preview.fileName}
+                      </strong>
+                      <span className="badge badge-neutral">
+                        {formatCsvFoundBy(item.foundBy)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="card-metrics-grid">
+                    <div className="card-metric">
+                      <span className="card-metric-label">期間</span>
+                      <span className="card-metric-sub">
+                        {item.preview.periodStart && item.preview.periodEnd
+                          ? `${item.preview.periodStart} 〜 ${item.preview.periodEnd}`
+                          : "明細行なし"}
+                      </span>
+                    </div>
+                    <div className="card-metric">
+                      <span className="card-metric-label">入金</span>
+                      <span className="card-metric-value">
+                        {formatYen(item.preview.depositTotal)}
+                      </span>
+                      <span className="card-metric-sub">
+                        {item.preview.depositCount} 件
+                      </span>
+                    </div>
+                    <div className="card-metric">
+                      <span className="card-metric-label">出金</span>
+                      <span className="card-metric-value">
+                        {formatYen(item.preview.withdrawalTotal)}
+                      </span>
+                      <span className="card-metric-sub">
+                        {item.preview.withdrawalCount} 件
+                      </span>
+                    </div>
+                    <div className="card-metric">
+                      <span className="card-metric-label">
+                        行数(新規 / 取り込み済み)
+                      </span>
+                      <span className="card-metric-value">
+                        新規 {item.preview.newRowCount} 件
+                      </span>
+                      <span className="card-metric-sub">
+                        全 {item.preview.totalRowCount} 行中 取り込み済み{" "}
+                        {item.preview.duplicateRowCount} 行
+                      </span>
+                    </div>
+                    {item.preview.hasBalanceColumn &&
+                      item.preview.latestBalance !== null && (
+                        <div className="card-metric">
+                          <span className="card-metric-label">最新の残高</span>
+                          <span className="card-metric-value">
+                            {formatYen(item.preview.latestBalance)}
+                          </span>
+                          {item.preview.latestBalanceOn && (
+                            <span className="card-metric-sub">
+                              {item.preview.latestBalanceOn} 時点
+                            </span>
+                          )}
+                        </div>
+                      )}
+                  </div>
+
+                  <div className="form-actions">
+                    <button
+                      type="button"
+                      className="button button-primary"
+                      disabled={isBusy}
+                      onClick={() => void handleCommitPendingBankCsv(item)}
+                    >
+                      {isBusy ? "取り込み中..." : "取り込む"}
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-secondary"
+                      disabled={isBusy}
+                      onClick={() => void handleCancelPendingBankCsv(item.id)}
+                    >
+                      取り消す
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
 
       {/* 未確認の入金 */}
       {pendingDeposits.length > 0 && (

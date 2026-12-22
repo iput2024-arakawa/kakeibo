@@ -1,12 +1,16 @@
+import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   createCategory,
+  getWatchSettings,
   listCategories,
   reorderCategories,
   setCategoryActive,
   updateCategory,
+  updateWatchSettings,
   type Category,
   type CategoryKind,
+  type WatchSettings,
 } from "../api";
 import {
   CATEGORY_COLOR_PRESETS,
@@ -41,6 +45,97 @@ export function SettingsPage() {
 
   // 並べ替え・有効無効切替の操作中フラグ
   const [isMutatingRow, setIsMutatingRow] = useState<boolean>(false);
+
+  // CSV フォルダ監視設定
+  const [watchSettings, setWatchSettings] = useState<WatchSettings | null>(
+    null,
+  );
+  const [watchEnabled, setWatchEnabled] = useState<boolean>(false);
+  const [watchFolder, setWatchFolder] = useState<string>("");
+  const [watchLoading, setWatchLoading] = useState<boolean>(true);
+  const [watchSaving, setWatchSaving] = useState<boolean>(false);
+  const [watchError, setWatchError] = useState<string | null>(null);
+  const [watchNotice, setWatchNotice] = useState<string | null>(null);
+
+  const loadWatchSettings = useCallback(async () => {
+    setWatchLoading(true);
+    setWatchError(null);
+    try {
+      const data = await getWatchSettings();
+      setWatchSettings(data);
+      setWatchEnabled(data.enabled);
+      setWatchFolder(data.folderPath ?? data.defaultFolderCandidate ?? "");
+    } catch (error: unknown) {
+      setWatchError(
+        formatErrorMessage(error, "フォルダ監視設定の読み込みに失敗しました。"),
+      );
+    } finally {
+      setWatchLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadWatchSettings();
+  }, [loadWatchSettings]);
+
+  const handleChooseWatchFolder = async () => {
+    setWatchError(null);
+    setWatchNotice(null);
+    try {
+      const selected = await open({
+        directory: true,
+        multiple: false,
+        title: "CSV を監視するフォルダを選択",
+        defaultPath:
+          watchFolder.trim() ||
+          watchSettings?.defaultFolderCandidate ||
+          undefined,
+      });
+      if (typeof selected === "string" && selected.trim().length > 0) {
+        setWatchFolder(selected);
+      }
+    } catch (error: unknown) {
+      setWatchError(
+        formatErrorMessage(error, "フォルダの選択に失敗しました。"),
+      );
+    }
+  };
+
+  const handleSaveWatchSettings = async (event: FormEvent) => {
+    event.preventDefault();
+    setWatchError(null);
+    setWatchNotice(null);
+
+    const trimmedFolder = watchFolder.trim();
+    if (watchEnabled && trimmedFolder.length === 0) {
+      setWatchError("監視をオンにするには、監視するフォルダを選んでください。");
+      return;
+    }
+
+    setWatchSaving(true);
+    try {
+      const updated = await updateWatchSettings(
+        watchEnabled,
+        trimmedFolder.length > 0 ? trimmedFolder : null,
+      );
+      setWatchSettings(updated);
+      setWatchEnabled(updated.enabled);
+      setWatchFolder(
+        updated.folderPath ?? updated.defaultFolderCandidate ?? "",
+      );
+      setWatchNotice(
+        updated.enabled
+          ? "フォルダ監視を開始しました。"
+          : "フォルダ監視を停止しました。",
+      );
+    } catch (error: unknown) {
+      setWatchError(
+        formatErrorMessage(error, "フォルダ監視設定の保存に失敗しました。"),
+      );
+    } finally {
+      setWatchSaving(false);
+    }
+  };
 
   const loadCategories = useCallback(async (kind: CategoryKind) => {
     setIsLoading(true);
@@ -177,6 +272,105 @@ export function SettingsPage() {
 
   return (
     <div className="page-stack">
+      <section className="panel" aria-label="CSVのフォルダ監視">
+        <div className="panel-header-row">
+          <div>
+            <h2 className="panel-title">CSVのフォルダ監視</h2>
+            <p className="muted-text section-subnote">
+              選んだフォルダにカード会社やゆうちょ銀行の明細 CSV が保存されたら、自動で「取り込み待ち」へ追加してお知らせします(既定はオフ)。
+            </p>
+          </div>
+          {!watchLoading && watchSettings && (
+            <span
+              className={
+                watchSettings.isRunning
+                  ? "badge badge-accent"
+                  : "badge badge-muted"
+              }
+            >
+              {watchSettings.isRunning ? "監視中" : "停止中"}
+            </span>
+          )}
+        </div>
+
+        {watchLoading ? (
+          <p className="muted-text">読み込み中...</p>
+        ) : (
+          <form
+            className="watch-settings-form"
+            onSubmit={handleSaveWatchSettings}
+            noValidate
+          >
+            <div className="form-field">
+              <label className="checkbox-inline">
+                <input
+                  type="checkbox"
+                  checked={watchEnabled}
+                  onChange={(e) => {
+                    setWatchNotice(null);
+                    setWatchEnabled(e.target.checked);
+                  }}
+                />
+                <span>フォルダを監視する</span>
+              </label>
+            </div>
+
+            <div className="form-field">
+              <label className="field-label" htmlFor="watch-folder-path">
+                監視するフォルダ
+              </label>
+              <div className="input-with-action">
+                <input
+                  id="watch-folder-path"
+                  type="text"
+                  className="text-input"
+                  value={watchFolder}
+                  readOnly
+                  placeholder="フォルダを選択してください"
+                />
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  disabled={watchSaving}
+                  onClick={() => void handleChooseWatchFolder()}
+                >
+                  フォルダを選ぶ
+                </button>
+              </div>
+              {watchSettings?.defaultFolderCandidate && (
+                <span className="field-help">
+                  候補(ダウンロードフォルダ): {watchSettings.defaultFolderCandidate}
+                </span>
+              )}
+              <span className="field-help">
+                対象は .csv ファイルのみ(10MB 以下、書き込み完了から 2 秒後に読み取り)。.crdownload などの一時ファイルや隠しファイルは無視します。
+              </span>
+            </div>
+
+            {watchError && (
+              <p className="error-text form-error" role="alert">
+                {watchError}
+              </p>
+            )}
+            {watchNotice && (
+              <p className="info-banner watch-notice" role="status">
+                {watchNotice}
+              </p>
+            )}
+
+            <div className="form-actions">
+              <button
+                type="submit"
+                className="button button-primary"
+                disabled={watchSaving}
+              >
+                {watchSaving ? "保存中..." : "監視設定を保存"}
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
+
       <section className="panel" aria-label="カテゴリ管理">
         <div className="panel-header-row">
           <h2 className="panel-title">カテゴリ管理</h2>
