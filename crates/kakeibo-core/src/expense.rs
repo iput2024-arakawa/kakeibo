@@ -514,6 +514,53 @@ pub async fn update_manual_expense(
     get_expense(pool, input.id).await
 }
 
+/// 支出明細のカテゴリだけを更新する。
+///
+/// 手入力(`MANUAL`)だけでなく、メール(`EMAIL`)・CSV(`CSV`)由来の明細も
+/// カテゴリだけは変更できる(日付・金額・店名は変えない)。取り消し済みの明細は変更できない。
+pub async fn update_expense_category(
+    pool: &SqlitePool,
+    id: i64,
+    category_id: i64,
+) -> Result<Expense> {
+    let existing = get_expense(pool, id).await?;
+    if existing.status == TransactionStatus::Discarded {
+        return Err(KakeiboError::Conflict(
+            "取り消し済みの明細はカテゴリを変更できません。".to_string(),
+        ));
+    }
+
+    let category = match get_category(pool, category_id).await {
+        Ok(cat) => cat,
+        Err(KakeiboError::NotFound(_)) => {
+            return Err(KakeiboError::Validation(
+                "指定されたカテゴリが見つかりません。".to_string(),
+            ));
+        }
+        Err(err) => return Err(err),
+    };
+    if category.kind != CategoryKind::Expense {
+        return Err(KakeiboError::Validation(
+            "支出のカテゴリを選んでください。".to_string(),
+        ));
+    }
+    if !category.is_active {
+        return Err(KakeiboError::Validation(
+            "無効なカテゴリは選択できません。".to_string(),
+        ));
+    }
+
+    let now = format_datetime(now_jst());
+    sqlx::query("UPDATE transactions SET category_id = ?, updated_at = ? WHERE id = ?")
+        .bind(category.id)
+        .bind(&now)
+        .bind(id)
+        .execute(pool)
+        .await?;
+
+    get_expense(pool, id).await
+}
+
 /// 支出明細を取り消す(論理削除)。
 ///
 /// 行は削除せず、`status = 'DISCARDED'` と `discarded_at` を記録する。
@@ -1280,5 +1327,85 @@ mod tests {
             .await
             .expect_err("確定済みはエラー");
         assert!(matches!(err, KakeiboError::Conflict(_)));
+    }
+
+    #[tokio::test]
+    async fn updates_only_category_for_email_and_csv_expenses_while_blocking_full_edit() {
+        let pool = open_in_memory().await.expect("メモリDBを開けること");
+        let categories = list_categories(&pool, Some(CategoryKind::Expense), false)
+            .await
+            .expect("支出カテゴリ一覧");
+        let other_id = categories
+            .iter()
+            .find(|c| c.name == "その他")
+            .expect("その他")
+            .id;
+        let dining_id = categories
+            .iter()
+            .find(|c| c.name == "外食")
+            .expect("外食")
+            .id;
+        let now = format_datetime(now_jst());
+
+        let email_tx_id: i64 = sqlx::query(
+            "INSERT INTO transactions (\
+                used_on, amount, shop_name, shop_name_normalized, category_id, \
+                payment_method, card_id, source, status, memo, created_at, updated_at, discarded_at\
+             ) VALUES ('2026-12-10', 1200, 'カフェA', 'カフェa', ?, 'CASH', NULL, 'EMAIL', 'PROVISIONAL', NULL, ?, ?, NULL)",
+        )
+        .bind(other_id)
+        .bind(&now)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .expect("メール明細挿入")
+        .last_insert_rowid();
+
+        let csv_tx_id: i64 = sqlx::query(
+            "INSERT INTO transactions (\
+                used_on, amount, shop_name, shop_name_normalized, category_id, \
+                payment_method, card_id, source, status, memo, created_at, updated_at, discarded_at\
+             ) VALUES ('2026-12-11', 2500, 'レストランB', 'レストランb', ?, 'CASH', NULL, 'CSV', 'CONFIRMED', NULL, ?, ?, NULL)",
+        )
+        .bind(other_id)
+        .bind(&now)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .expect("CSV明細挿入")
+        .last_insert_rowid();
+
+        // メール・CSV 由来は通常編集(日付・金額・店名)は拒否される
+        let err_full = update_manual_expense(
+            &pool,
+            UpdateManualExpenseInput {
+                id: email_tx_id,
+                used_on: NaiveDate::from_ymd_opt(2026, 12, 12).expect("日付"),
+                amount: 9999,
+                shop_name: "別店".to_string(),
+                category_id: dining_id,
+                payment_method: PaymentMethod::Cash,
+                card_id: None,
+                memo: None,
+            },
+        )
+        .await
+        .expect_err("メール明細の通常編集はエラー");
+        assert!(matches!(err_full, KakeiboError::Conflict(_)));
+
+        // カテゴリだけの更新はメール・CSV 由来でも成功し、日付・金額・店名は変わらない
+        let updated_email = update_expense_category(&pool, email_tx_id, dining_id)
+            .await
+            .expect("メール明細のカテゴリ変更");
+        assert_eq!(updated_email.category_id, dining_id);
+        assert_eq!(updated_email.amount, 1200);
+        assert_eq!(updated_email.shop_name, "カフェA");
+
+        let updated_csv = update_expense_category(&pool, csv_tx_id, dining_id)
+            .await
+            .expect("CSV明細のカテゴリ変更");
+        assert_eq!(updated_csv.category_id, dining_id);
+        assert_eq!(updated_csv.amount, 2500);
+        assert_eq!(updated_csv.shop_name, "レストランB");
     }
 }

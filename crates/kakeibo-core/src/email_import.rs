@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
 
 use crate::card::{list_cards, Card, CardIssuer};
+use crate::category_rule::match_category_for_shop_in_tx;
 use crate::db::{get_setting, set_setting};
 use crate::email_parse::{
     all_email_parsers, body_contains_card_last4, CardEmailParser, ExtractedEmail,
@@ -824,7 +825,12 @@ pub async fn ingest_extracted_email_with_parsers(
             }
             matched_existing_csv_count += 1;
         } else {
-            // (c) 新規の暫定(PROVISIONAL)明細を作成(カテゴリは「その他」)
+            // (c) 新規の暫定(PROVISIONAL)明細を作成(ルールでカテゴリを決め、当てはまらなければ「その他」)
+            let category_id = match match_category_for_shop_in_tx(&mut tx, &shop_normalized).await?
+            {
+                Some(rule) => rule.category_id,
+                None => default_category_id,
+            };
             sqlx::query(
                 "INSERT INTO transactions (\
                     used_on, used_at, amount, shop_name, shop_name_normalized, category_id, \
@@ -837,7 +843,7 @@ pub async fn ingest_extracted_email_with_parsers(
             .bind(usage.amount)
             .bind(&usage.shop_name)
             .bind(&shop_normalized)
-            .bind(default_category_id)
+            .bind(category_id)
             .bind(PaymentMethod::Card.as_str())
             .bind(card.id)
             .bind(TransactionSource::Email.as_str())
@@ -963,7 +969,8 @@ mod tests {
         assert_eq!(res1.matched_existing_csv_count, 0);
         assert_eq!(res1.skipped_duplicate_count, 0);
 
-        // 明細が source=EMAIL, status=PROVISIONAL, payment_method=CARD, カテゴリ「その他」で作成されていること
+        // 明細が source=EMAIL, status=PROVISIONAL, payment_method=CARD で作成され、
+        // 「テストスーパー」は初期ルール(スーパー→食費)で自動分類されること
         let monthly = list_monthly_expenses(&pool, 2026, 12, None)
             .await
             .expect("月次明細取得");
@@ -973,7 +980,7 @@ mod tests {
         assert_eq!(tx.status, TransactionStatus::Provisional);
         assert_eq!(tx.payment_method, PaymentMethod::Card);
         assert_eq!(tx.card_id, Some(card.id));
-        assert_eq!(tx.category_name, "その他");
+        assert_eq!(tx.category_name, "食費");
         assert!(tx.email_message_id.is_some());
 
         // email_tracking_since が NULL だったので、最初の利用日が入っていること

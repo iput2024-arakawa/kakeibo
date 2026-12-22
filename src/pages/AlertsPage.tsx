@@ -20,6 +20,7 @@ interface AlertsPageProps {
   onNavigateReview: () => void;
   onNavigateIncomes: () => void;
   onNavigateCards: () => void;
+  onNavigateRecurring: () => void;
   onNavigateAnalytics: () => void;
   onNavigateSettings: () => void;
 }
@@ -39,6 +40,7 @@ export function AlertsPage({
   onNavigateReview,
   onNavigateIncomes,
   onNavigateCards,
+  onNavigateRecurring,
   onNavigateAnalytics,
   onNavigateSettings,
 }: AlertsPageProps) {
@@ -207,6 +209,18 @@ export function AlertsPage({
           onClick={onNavigateIncomes}
         >
           ゆうちょCSVを取り込む
+        </button>
+      );
+    }
+
+    if (alert.kind === "RECURRING_NEW") {
+      return (
+        <button
+          type="button"
+          className="button button-small button-secondary"
+          onClick={onNavigateRecurring}
+        >
+          固定費を見る
         </button>
       );
     }

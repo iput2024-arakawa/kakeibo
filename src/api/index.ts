@@ -108,6 +108,21 @@ export {
   type UpdateCategoryInput,
 } from "./categories";
 export {
+  changeExpenseCategory,
+  createCategoryRule,
+  deleteCategoryRule,
+  listCategoryRules,
+  suggestCategoryForShop,
+  updateCategoryRule,
+  type ChangeExpenseCategoryInput,
+  type ChangeExpenseCategoryResult,
+  type CreateCategoryRuleInput,
+  type RuleMatchType,
+  type RuleSource,
+  type ShopCategoryRule,
+  type UpdateCategoryRuleInput,
+} from "./categoryRules";
+export {
   connectGmail,
   disconnectGmail,
   getGmailStatus,
@@ -193,3 +208,13 @@ export {
   type LoanWithProgress,
   type UpdateLoanInput,
 } from "./loans";
+export {
+  getRecurringSummary,
+  upsertRecurringMark,
+  type RecurringKind,
+  type RecurringMark,
+  type RecurringMarkStatus,
+  type RecurringPayment,
+  type RecurringSummary,
+  type UpsertRecurringMarkInput,
+} from "./recurring";

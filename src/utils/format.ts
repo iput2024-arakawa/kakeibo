@@ -7,6 +7,10 @@ import type {
   IncomeStatus,
   LoanKind,
   PaymentMethod,
+  RecurringKind,
+  RecurringMarkStatus,
+  RuleMatchType,
+  RuleSource,
   TransactionStatus,
   UpcomingPaymentKind,
 } from "../api";
@@ -296,4 +300,48 @@ export function formatTrendMonthLabel(
     return `${String(year).slice(-2)}/${month}`;
   }
   return `${month}月`;
+}
+
+/** 店名→カテゴリルールの種類の表示ラベル。 */
+export function formatRuleSource(source: RuleSource): string {
+  switch (source) {
+    case "PRESET":
+      return "初期";
+    case "LEARNED":
+      return "学習";
+    case "MANUAL":
+      return "手動";
+  }
+}
+
+/** 店名→カテゴリルールの一致方法の表示ラベル。 */
+export function formatRuleMatchType(matchType: RuleMatchType): string {
+  switch (matchType) {
+    case "EXACT":
+      return "完全一致";
+    case "CONTAINS":
+      return "部分一致";
+  }
+}
+
+/** 固定費・サブスクの種類の表示ラベル。 */
+export function formatRecurringKind(kind: RecurringKind): string {
+  switch (kind) {
+    case "SUBSCRIPTION":
+      return "サブスク";
+    case "FIXED":
+      return "固定費";
+  }
+}
+
+/** 固定費マークの状態の表示ラベル。 */
+export function formatRecurringMarkStatus(status: RecurringMarkStatus): string {
+  switch (status) {
+    case "KEEP":
+      return "必要";
+    case "CANCEL_PLANNED":
+      return "解約予定";
+    case "IGNORE":
+      return "固定費ではない";
+  }
 }

@@ -2,6 +2,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { Fragment, useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   cancelCardCsvImport,
+  changeExpenseCategory,
   commitCardCsvImport,
   countNeedsReviewExpenses,
   createManualExpense,
@@ -13,6 +14,7 @@ import {
   listMonthlyExpenses,
   listPendingCardCsvImports,
   stageCardCsv,
+  suggestCategoryForShop,
   updateManualExpense,
   type Card,
   type CardCsvCommitResult,
@@ -143,10 +145,29 @@ export function TransactionsPage({
   });
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [categoryManuallyChosen, setCategoryManuallyChosen] =
+    useState<boolean>(false);
+  const [suggestedCategoryName, setSuggestedCategoryName] = useState<
+    string | null
+  >(null);
 
   const [confirmDiscardId, setConfirmDiscardId] = useState<number | null>(null);
   const [discardError, setDiscardError] = useState<string | null>(null);
   const [isDiscarding, setIsDiscarding] = useState<boolean>(false);
+
+  // 行ごとのカテゴリ変更(メール・CSV由来も含む + 学習・過去一括変更)
+  const [categoryEditId, setCategoryEditId] = useState<number | null>(null);
+  const [categoryEditValue, setCategoryEditValue] = useState<string>("");
+  const [categoryEditLearn, setCategoryEditLearn] = useState<boolean>(true);
+  const [categoryEditBulkOther, setCategoryEditBulkOther] =
+    useState<boolean>(false);
+  const [isSavingCategory, setIsSavingCategory] = useState<boolean>(false);
+  const [categoryEditError, setCategoryEditError] = useState<string | null>(
+    null,
+  );
+  const [categoryEditNotice, setCategoryEditNotice] = useState<string | null>(
+    null,
+  );
 
   // カード CSV 取り込み待ち
   const [pendingImports, setPendingImports] = useState<PendingCardCsvImport[]>(
@@ -242,6 +263,53 @@ export function TransactionsPage({
   useEffect(() => {
     void loadData();
   }, [loadData, csvDetectedSeq, emailSyncedSeq]);
+
+  // 手入力フォームで店名を入れたらカテゴリの候補を自動で選ぶ(利用者が手動選択したら上書きしない)
+  useEffect(() => {
+    if (formMode.kind !== "create" || categoryManuallyChosen) {
+      return;
+    }
+    const trimmed = formValues.shopName.trim();
+    if (trimmed.length === 0) {
+      setSuggestedCategoryName(null);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      suggestCategoryForShop(trimmed)
+        .then((rule) => {
+          if (cancelled) {
+            return;
+          }
+          if (
+            rule &&
+            categories.some((c) => c.id === rule.categoryId && c.isActive)
+          ) {
+            setFormValues((prev) => ({
+              ...prev,
+              categoryId: String(rule.categoryId),
+            }));
+            setSuggestedCategoryName(rule.categoryName);
+          } else {
+            setSuggestedCategoryName(null);
+          }
+        })
+        .catch(() => {
+          // 候補検索失敗時は現在の選択を維持する
+        });
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    formMode.kind,
+    formValues.shopName,
+    categoryManuallyChosen,
+    categories,
+  ]);
 
   const handleSelectCardCsvFile = async () => {
     setCsvError(null);
@@ -340,7 +408,11 @@ export function TransactionsPage({
   const openCreateForm = () => {
     setConfirmDiscardId(null);
     setDiscardError(null);
+    setCategoryEditId(null);
+    setCategoryEditError(null);
     setFormError(null);
+    setCategoryManuallyChosen(false);
+    setSuggestedCategoryName(null);
     const defaultCategory = activeExpenseCategories[0];
     setFormValues({
       usedOn: todayDateString(),
@@ -357,7 +429,11 @@ export function TransactionsPage({
   const openEditForm = (expense: Expense) => {
     setConfirmDiscardId(null);
     setDiscardError(null);
+    setCategoryEditId(null);
+    setCategoryEditError(null);
     setFormError(null);
+    setCategoryManuallyChosen(true);
+    setSuggestedCategoryName(null);
     setFormValues({
       usedOn: expense.usedOn,
       amount: String(expense.amount),
@@ -368,6 +444,64 @@ export function TransactionsPage({
       memo: expense.memo ?? "",
     });
     setFormMode({ kind: "edit", expense });
+  };
+
+  const openCategoryEditor = (expense: Expense) => {
+    setConfirmDiscardId(null);
+    setDiscardError(null);
+    setCategoryEditError(null);
+    setCategoryEditNotice(null);
+    if (categoryEditId === expense.id) {
+      setCategoryEditId(null);
+      return;
+    }
+    setCategoryEditId(expense.id);
+    setCategoryEditValue(String(expense.categoryId));
+    setCategoryEditLearn(true);
+    setCategoryEditBulkOther(false);
+  };
+
+  const handleSaveCategoryChange = async (expense: Expense) => {
+    setCategoryEditError(null);
+    setCategoryEditNotice(null);
+    const nextCategoryId = Number(categoryEditValue);
+    if (!Number.isSafeInteger(nextCategoryId) || nextCategoryId <= 0) {
+      setCategoryEditError("カテゴリを選択してください。");
+      return;
+    }
+
+    setIsSavingCategory(true);
+    try {
+      const result = await changeExpenseCategory({
+        id: expense.id,
+        categoryId: nextCategoryId,
+        learnRule: categoryEditLearn,
+        applyToPastOther: categoryEditBulkOther,
+      });
+      setCategoryEditId(null);
+      await loadData();
+
+      const details: string[] = [];
+      if (result.learnedRule) {
+        details.push("次から同じ店を自動分類するよう学習しました");
+      }
+      if (result.bulkUpdatedCount > 0) {
+        details.push(
+          `過去の同じ店の「その他」${result.bulkUpdatedCount}件も変更しました`,
+        );
+      }
+      setCategoryEditNotice(
+        details.length > 0
+          ? `「${expense.shopName}」のカテゴリを「${result.expense.categoryName}」に変更しました(${details.join("・")})。`
+          : `「${expense.shopName}」のカテゴリを「${result.expense.categoryName}」に変更しました。`,
+      );
+    } catch (error: unknown) {
+      setCategoryEditError(
+        formatErrorMessage(error, "カテゴリの変更に失敗しました。"),
+      );
+    } finally {
+      setIsSavingCategory(false);
+    }
   };
 
   const closeForm = () => {
@@ -937,12 +1071,14 @@ export function TransactionsPage({
                   id="expense-category"
                   className="select-input"
                   value={formValues.categoryId}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setCategoryManuallyChosen(true);
+                    setSuggestedCategoryName(null);
                     setFormValues((prev) => ({
                       ...prev,
                       categoryId: e.target.value,
-                    }))
-                  }
+                    }));
+                  }}
                   required
                 >
                   {formCategoryOptions.length === 0 && (
@@ -954,6 +1090,11 @@ export function TransactionsPage({
                     </option>
                   ))}
                 </select>
+                {formMode.kind === "create" && suggestedCategoryName && (
+                  <span className="field-hint">
+                    ルールから候補を自動選択: {suggestedCategoryName}
+                  </span>
+                )}
               </div>
 
               <div className="form-field">
@@ -1082,6 +1223,18 @@ export function TransactionsPage({
           </p>
         )}
 
+        {categoryEditError && (
+          <p className="error-text form-error" role="alert">
+            {categoryEditError}
+          </p>
+        )}
+
+        {categoryEditNotice && (
+          <p className="info-banner watch-notice" role="status">
+            {categoryEditNotice}
+          </p>
+        )}
+
         {isLoading ? (
           <p className="muted-text">読み込み中...</p>
         ) : !monthlyData || monthlyData.items.length === 0 ? (
@@ -1107,8 +1260,17 @@ export function TransactionsPage({
               <tbody>
                 {monthlyData.items.map((item) => {
                   const isConfirming = confirmDiscardId === item.id;
+                  const isEditingCategory = categoryEditId === item.id;
                   const canEdit = item.source === "MANUAL";
                   const isProvisional = item.status === "PROVISIONAL";
+                  const inlineCategoryOptions = activeExpenseCategories.some(
+                    (c) => c.id === item.categoryId,
+                  )
+                    ? activeExpenseCategories
+                    : [
+                        ...categories.filter((c) => c.id === item.categoryId),
+                        ...activeExpenseCategories,
+                      ];
                   return (
                     <Fragment key={item.id}>
                       <tr
@@ -1158,10 +1320,22 @@ export function TransactionsPage({
                           </div>
                         </td>
                         <td>
-                          <span className="category-chip">
+                          <button
+                            type="button"
+                            className="category-chip category-chip-button"
+                            title="クリックしてカテゴリを変更"
+                            aria-expanded={isEditingCategory}
+                            onClick={() => openCategoryEditor(item)}
+                          >
                             <ColorDot color={item.categoryColor} />
                             <span>{item.categoryName}</span>
-                          </span>
+                            <span
+                              className="category-chip-caret"
+                              aria-hidden="true"
+                            >
+                              ▾
+                            </span>
+                          </button>
                         </td>
                         <td className="col-numeric amount-cell">
                           {formatYen(item.amount)}
@@ -1174,7 +1348,7 @@ export function TransactionsPage({
                         </td>
                         <td className="col-actions">
                           <div className="row-actions">
-                            {canEdit && (
+                            {canEdit ? (
                               <button
                                 type="button"
                                 className="button button-small button-secondary"
@@ -1182,11 +1356,20 @@ export function TransactionsPage({
                               >
                                 編集
                               </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="button button-small button-secondary"
+                                onClick={() => openCategoryEditor(item)}
+                              >
+                                カテゴリ
+                              </button>
                             )}
                             <button
                               type="button"
                               className="button button-small button-danger-outline"
                               onClick={() => {
+                                setCategoryEditId(null);
                                 setDiscardError(null);
                                 setConfirmDiscardId(
                                   isConfirming ? null : item.id,
@@ -1198,6 +1381,95 @@ export function TransactionsPage({
                           </div>
                         </td>
                       </tr>
+                      {isEditingCategory && (
+                        <tr className="confirm-row">
+                          <td colSpan={7}>
+                            <div
+                              className="inline-category-editor"
+                              role="region"
+                              aria-label={`${item.shopName}のカテゴリ変更`}
+                            >
+                              <div className="inline-category-editor-row">
+                                <label
+                                  className="field-label"
+                                  htmlFor={`inline-cat-select-${item.id}`}
+                                >
+                                  「{item.shopName}」のカテゴリ:
+                                </label>
+                                <select
+                                  id={`inline-cat-select-${item.id}`}
+                                  className="select-input inline-category-select"
+                                  value={categoryEditValue}
+                                  disabled={isSavingCategory}
+                                  onChange={(e) =>
+                                    setCategoryEditValue(e.target.value)
+                                  }
+                                >
+                                  {inlineCategoryOptions.map((cat) => (
+                                    <option
+                                      key={cat.id}
+                                      value={String(cat.id)}
+                                    >
+                                      {cat.isActive
+                                        ? cat.name
+                                        : `${cat.name} (無効・変更が必要)`}
+                                    </option>
+                                  ))}
+                                </select>
+                                <div className="inline-confirm-actions">
+                                  <button
+                                    type="button"
+                                    className="button button-small button-primary"
+                                    disabled={isSavingCategory}
+                                    onClick={() =>
+                                      void handleSaveCategoryChange(item)
+                                    }
+                                  >
+                                    {isSavingCategory ? "保存中..." : "保存"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="button button-small button-secondary"
+                                    disabled={isSavingCategory}
+                                    onClick={() => setCategoryEditId(null)}
+                                  >
+                                    キャンセル
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="inline-category-checkboxes">
+                                <label className="checkbox-label">
+                                  <input
+                                    type="checkbox"
+                                    checked={categoryEditLearn}
+                                    disabled={isSavingCategory}
+                                    onChange={(e) =>
+                                      setCategoryEditLearn(e.target.checked)
+                                    }
+                                  />
+                                  <span>
+                                    次から同じ店をこのカテゴリにする
+                                  </span>
+                                </label>
+                                <label className="checkbox-label">
+                                  <input
+                                    type="checkbox"
+                                    checked={categoryEditBulkOther}
+                                    disabled={isSavingCategory}
+                                    onChange={(e) =>
+                                      setCategoryEditBulkOther(e.target.checked)
+                                    }
+                                  />
+                                  <span>
+                                    過去の同じ店の「その他」もまとめて変える
+                                  </span>
+                                </label>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
                       {isConfirming && (
                         <tr className="confirm-row">
                           <td colSpan={7}>

@@ -15,6 +15,7 @@ import { AnalyticsPage } from "./pages/AnalyticsPage";
 import { CardsPage } from "./pages/CardsPage";
 import { HomePage } from "./pages/HomePage";
 import { IncomesPage } from "./pages/IncomesPage";
+import { RecurringPage } from "./pages/RecurringPage";
 import { ReviewPage } from "./pages/ReviewPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TransactionsPage } from "./pages/TransactionsPage";
@@ -31,6 +32,7 @@ type PageId =
   | "alerts"
   | "incomes"
   | "cards"
+  | "recurring"
   | "analytics"
   | "settings";
 
@@ -46,6 +48,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   { id: "alerts", label: "通知" },
   { id: "incomes", label: "収入" },
   { id: "cards", label: "カード" },
+  { id: "recurring", label: "固定費" },
   { id: "analytics", label: "分析" },
   { id: "settings", label: "設定" },
 ];
@@ -411,6 +414,7 @@ export function App() {
             onNavigateReview={() => handleSelectPage("review")}
             onNavigateIncomes={() => handleSelectPage("incomes")}
             onNavigateCards={() => handleSelectPage("cards")}
+            onNavigateRecurring={() => handleSelectPage("recurring")}
             onNavigateAnalytics={() => handleSelectPage("analytics")}
             onNavigateSettings={() => handleSelectPage("settings")}
           />
@@ -422,6 +426,12 @@ export function App() {
           />
         )}
         {activePage === "cards" && <CardsPage />}
+        {activePage === "recurring" && (
+          <RecurringPage
+            csvDetectedSeq={csvDetectedSeq}
+            emailSyncedSeq={emailSyncedSeq}
+          />
+        )}
         {activePage === "analytics" && (
           <AnalyticsPage
             csvDetectedSeq={csvDetectedSeq}

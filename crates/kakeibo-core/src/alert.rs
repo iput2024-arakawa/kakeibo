@@ -17,6 +17,7 @@ use crate::expense::{PaymentMethod, ReviewReason, TransactionStatus};
 use crate::forecast::{get_balance_forecast, BalanceReliability};
 use crate::loan::list_loan_records;
 use crate::payment::{card_remaining_payment, list_upcoming_payments, UpcomingPaymentKind};
+use crate::recurring::{detect_recurring_overview, RecurringMarkStatus};
 use crate::time::{format_date, format_datetime, now_jst, parse_datetime_db};
 use crate::withdrawal_check::{check_withdrawals, WithdrawalCheckStatus};
 
@@ -43,6 +44,7 @@ pub enum AlertKind {
     WithdrawalMissing,
     PaymentsFinished,
     LoanCompleted,
+    RecurringNew,
 }
 
 impl AlertKind {
@@ -59,6 +61,7 @@ impl AlertKind {
             Self::WithdrawalMissing => "WITHDRAWAL_MISSING",
             Self::PaymentsFinished => "PAYMENTS_FINISHED",
             Self::LoanCompleted => "LOAN_COMPLETED",
+            Self::RecurringNew => "RECURRING_NEW",
         }
     }
 
@@ -75,6 +78,7 @@ impl AlertKind {
             "WITHDRAWAL_MISSING" => Ok(Self::WithdrawalMissing),
             "PAYMENTS_FINISHED" => Ok(Self::PaymentsFinished),
             "LOAN_COMPLETED" => Ok(Self::LoanCompleted),
+            "RECURRING_NEW" => Ok(Self::RecurringNew),
             _ => Err(KakeiboError::DataIntegrity(
                 "通知の種別が不正です。".to_string(),
             )),
@@ -290,6 +294,7 @@ pub fn format_os_notification(alert: &Alert, include_details: bool) -> (String, 
         AlertKind::WithdrawalMissing => "引き落としが見つからない項目があります",
         AlertKind::PaymentsFinished => "支払いが完了した解約予定カードがあります",
         AlertKind::LoanCompleted => "完済したローン・分割払いがあります",
+        AlertKind::RecurringNew => "新しい定期的な支払いが見つかりました",
     };
 
     ("家計簿".to_string(), body.to_string())
@@ -977,6 +982,38 @@ pub async fn evaluate_alerts(pool: &SqlitePool, today: NaiveDate) -> Result<Eval
         }
     }
 
+    // ------------------------------------------------------------
+    // 8. 新しい定期的な支払い (RECURRING_NEW、店ごとに 1 回)
+    // ------------------------------------------------------------
+    let recurring_overview = detect_recurring_overview(pool, today).await?;
+    for item in &recurring_overview.items {
+        if item.mark_status == RecurringMarkStatus::Ignore {
+            continue;
+        }
+        let yen = format_yen_jp(item.monthly_average);
+        if let Some(alert) = insert_alert_if_new(
+            pool,
+            NewAlertCandidate {
+                kind: AlertKind::RecurringNew,
+                severity: AlertSeverity::Info,
+                title: format!("新しい定期的な支払いを見つけました: {}", item.shop_name),
+                message: format!(
+                    "新しい定期的な支払いを見つけました: {} 月{}",
+                    item.shop_name, yen
+                ),
+                dedupe_key: format!("recurring_new:shop:{}", item.shop_key),
+                related_transaction_id: None,
+                related_card_id: item.card_id,
+                related_loan_id: None,
+            },
+            &now,
+        )
+        .await?
+        {
+            created_alerts.push(alert);
+        }
+    }
+
     let unread_count = count_unread_alerts(pool).await?;
     Ok(EvaluateAlertsResult {
         created_alerts,
@@ -1445,5 +1482,69 @@ mod tests {
         .expect("設定更新");
         assert!(!updated.os_notifications_enabled);
         assert!(updated.include_details);
+    }
+
+    #[tokio::test]
+    async fn fires_recurring_new_alert_once_per_shop() {
+        let pool = open_in_memory().await.expect("メモリDB");
+        let cat_id = first_expense_cat(&pool).await;
+
+        // 2か月連続のサブスクを作成
+        for date in [ymd(2026, 11, 15), ymd(2026, 12, 15)] {
+            create_manual_expense(
+                &pool,
+                CreateManualExpenseInput {
+                    used_on: date,
+                    amount: 1_490,
+                    shop_name: "Netflix".to_string(),
+                    category_id: cat_id,
+                    payment_method: PaymentMethod::Cash,
+                    card_id: None,
+                    memo: None,
+                },
+            )
+            .await
+            .expect("サブスク支出");
+        }
+
+        let first = evaluate_alerts(&pool, ymd(2026, 12, 23))
+            .await
+            .expect("1回目評価");
+        let recurring_alerts: Vec<_> = first
+            .created_alerts
+            .iter()
+            .filter(|a| a.kind == AlertKind::RecurringNew)
+            .collect();
+        assert_eq!(recurring_alerts.len(), 1);
+        assert_eq!(recurring_alerts[0].severity, AlertSeverity::Info);
+        assert!(!recurring_alerts[0].should_send_os_notification());
+        assert_eq!(
+            recurring_alerts[0].message,
+            "新しい定期的な支払いを見つけました: Netflix 月¥1,490"
+        );
+
+        // 翌月に 3 回目が来ても、同じ店では二度と作られない
+        create_manual_expense(
+            &pool,
+            CreateManualExpenseInput {
+                used_on: ymd(2027, 1, 15),
+                amount: 1_490,
+                shop_name: "Netflix".to_string(),
+                category_id: cat_id,
+                payment_method: PaymentMethod::Cash,
+                card_id: None,
+                memo: None,
+            },
+        )
+        .await
+        .expect("3か月目");
+
+        let second = evaluate_alerts(&pool, ymd(2027, 1, 20))
+            .await
+            .expect("2回目評価");
+        assert!(second
+            .created_alerts
+            .iter()
+            .all(|a| a.kind != AlertKind::RecurringNew));
     }
 }

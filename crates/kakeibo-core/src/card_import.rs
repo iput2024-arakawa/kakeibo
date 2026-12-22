@@ -7,6 +7,7 @@ use sqlx::{FromRow, SqlitePool};
 use crate::bank_import::sha256_hex;
 use crate::card::{get_card, list_cards, CardIssuer};
 use crate::card_csv::{parse_card_csv, CardCsvRow};
+use crate::category_rule::match_category_for_shop_in_tx;
 use crate::error::{KakeiboError, Result};
 use crate::expense::{PaymentMethod, TransactionSource, TransactionStatus};
 use crate::matching::{
@@ -687,11 +688,18 @@ pub async fn commit_card_csv_import(
             confirmed_count += 1;
         }
 
-        // 5. CSV にしかない行を新規作成(カテゴリは「その他」)
+        // 5. CSV にしかない行を新規作成(ルールでカテゴリを決め、当てはまらなければ「その他」)
         if !outcome.new_csv_transactions.is_empty() {
             let default_category_id = resolve_default_other_category_id(&mut tx).await?;
             for item in &outcome.new_csv_transactions {
                 let csv_cand = &candidates[item.csv_row_index];
+                let category_id =
+                    match match_category_for_shop_in_tx(&mut tx, &csv_cand.shop_name_normalized)
+                        .await?
+                    {
+                        Some(rule) => rule.category_id,
+                        None => default_category_id,
+                    };
                 let reason_str = item.review_reason.map(|r| r.as_str());
                 sqlx::query(
                     "INSERT INTO transactions (\
@@ -704,7 +712,7 @@ pub async fn commit_card_csv_import(
                 .bind(csv_cand.amount)
                 .bind(&csv_cand.shop_name)
                 .bind(&csv_cand.shop_name_normalized)
-                .bind(default_category_id)
+                .bind(category_id)
                 .bind(PaymentMethod::Card.as_str())
                 .bind(card.id)
                 .bind(TransactionSource::Csv.as_str())
@@ -1089,5 +1097,65 @@ mod tests {
             .await
             .expect("一時行");
         assert_eq!(temp_rows, 0);
+    }
+
+    #[tokio::test]
+    async fn applies_category_rules_and_increments_hit_count_on_new_csv_transactions() {
+        let pool = open_in_memory().await.expect("メモリDB");
+        let rakuten = create_card(
+            &pool,
+            CreateCardInput {
+                name: "楽天カード".to_string(),
+                issuer: CardIssuer::Rakuten,
+                kind: CardKind::Credit,
+                closing_day: 31,
+                payment_day: 27,
+                payment_month_offset: 1,
+                last4: None,
+                email_tracking_since: None,
+                bank_withdrawal_keyword: None,
+                planned_cancel: false,
+                memo: None,
+            },
+        )
+        .await
+        .expect("カード作成");
+
+        let csv = "\
+利用日,利用店名・商品名,利用金額\n\
+2026/12/01,Netflix,1490\n\
+2026/12/02,スターバックス 渋谷店,580\n\
+2026/12/03,ルールにない謎の店,1000\n";
+
+        let staged = stage_card_csv(&pool, "rules.csv", csv.as_bytes(), CardCsvFoundBy::Manual)
+            .await
+            .expect("ステージ");
+        commit_card_csv_import(&pool, staged.id, rakuten.id)
+            .await
+            .expect("取り込み");
+
+        let monthly = list_monthly_expenses(&pool, 2026, 12, None)
+            .await
+            .expect("12月明細");
+        let find_cat = |shop: &str| {
+            monthly
+                .items
+                .iter()
+                .find(|e| e.shop_name == shop)
+                .expect("明細存在")
+                .category_name
+                .clone()
+        };
+        assert_eq!(find_cat("Netflix"), "サブスク");
+        assert_eq!(find_cat("スターバックス 渋谷店"), "外食");
+        assert_eq!(find_cat("ルールにない謎の店"), "その他");
+
+        let netflix_hits: i64 = sqlx::query_scalar(
+            "SELECT hit_count FROM shop_category_rules WHERE pattern_normalized = 'netflix' AND match_type = 'CONTAINS'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("hit_count取得");
+        assert_eq!(netflix_hits, 1);
     }
 }

@@ -31,6 +31,10 @@ use kakeibo_core::card_import::{self, CardCsvCommitResult, CardCsvFoundBy, Pendi
 use kakeibo_core::category::{
     self, Category, CategoryKind, CreateCategoryInput, UpdateCategoryInput,
 };
+use kakeibo_core::category_rule::{
+    self, ChangeExpenseCategoryInput, ChangeExpenseCategoryResult, CreateCategoryRuleInput,
+    RuleMatchType, RuleSource, ShopCategoryRule, UpdateCategoryRuleInput,
+};
 use kakeibo_core::email_import::{self, EmailSyncState, EmailSyncSummary, FailedEmailMessage};
 use kakeibo_core::expense::{
     self, CreateManualExpenseInput, Expense, MonthlyExpenses, PaymentMethod, ReviewReason,
@@ -50,6 +54,10 @@ use kakeibo_core::loan::{
 use kakeibo_core::payment::{
     self, CardMonthlyBilling, CardRemainingPayment, CardSummary, UpcomingPayment,
     UpcomingPaymentKind,
+};
+use kakeibo_core::recurring::{
+    self, RecurringKind, RecurringMark, RecurringMarkStatus, RecurringPayment, RecurringSummary,
+    UpsertRecurringMarkInput,
 };
 use kakeibo_core::time::{format_date, format_datetime, parse_date_input, resolve_as_of_date};
 use kakeibo_core::watch;
@@ -3101,4 +3109,338 @@ pub async fn update_notification_settings(
     .await
     .map_err(|err| err.user_message())?;
     Ok(NotificationSettingsDto::from(updated))
+}
+
+// ============================================================
+// 機能8: 店名→カテゴリ学習ルール & 固定費・サブスク検出コマンド
+// ============================================================
+
+/// 店名→カテゴリ分類ルール DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShopCategoryRuleDto {
+    pub id: i64,
+    pub pattern_normalized: String,
+    pub match_type: RuleMatchType,
+    pub category_id: i64,
+    pub category_name: String,
+    pub category_color: String,
+    pub source: RuleSource,
+    pub hit_count: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<ShopCategoryRule> for ShopCategoryRuleDto {
+    fn from(value: ShopCategoryRule) -> Self {
+        Self {
+            id: value.id,
+            pattern_normalized: value.pattern_normalized,
+            match_type: value.match_type,
+            category_id: value.category_id,
+            category_name: value.category_name,
+            category_color: value.category_color,
+            source: value.source,
+            hit_count: value.hit_count,
+            created_at: format_datetime(value.created_at),
+            updated_at: format_datetime(value.updated_at),
+        }
+    }
+}
+
+/// ルール追加の引数。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateCategoryRuleArgs {
+    pub pattern: String,
+    pub match_type: String,
+    pub category_id: i64,
+}
+
+/// ルール更新の引数。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCategoryRuleArgs {
+    pub id: i64,
+    pub pattern: String,
+    pub match_type: String,
+    pub category_id: i64,
+}
+
+/// 明細のカテゴリ変更(学習・一括更新つき)の引数。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeExpenseCategoryArgs {
+    pub id: i64,
+    pub category_id: i64,
+    pub learn_rule: bool,
+    pub apply_to_past_other: bool,
+}
+
+/// 明細のカテゴリ変更結果 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeExpenseCategoryResultDto {
+    pub expense: ExpenseDto,
+    pub learned_rule: Option<ShopCategoryRuleDto>,
+    pub bulk_updated_count: usize,
+}
+
+impl From<ChangeExpenseCategoryResult> for ChangeExpenseCategoryResultDto {
+    fn from(value: ChangeExpenseCategoryResult) -> Self {
+        Self {
+            expense: ExpenseDto::from(value.expense),
+            learned_rule: value.learned_rule.map(ShopCategoryRuleDto::from),
+            bulk_updated_count: value.bulk_updated_count,
+        }
+    }
+}
+
+/// 検出された定期的な支払い DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecurringPaymentDto {
+    pub shop_key: String,
+    pub shop_name: String,
+    pub kind: RecurringKind,
+    pub category_id: i64,
+    pub category_name: String,
+    pub category_color: String,
+    pub payment_method: PaymentMethod,
+    pub card_id: Option<i64>,
+    pub card_name: Option<String>,
+    pub monthly_average: i64,
+    pub annual_estimate: i64,
+    pub latest_date: String,
+    pub next_expected_on: String,
+    pub occurrence_months: usize,
+    pub is_new: bool,
+    pub is_possibly_stopped: bool,
+    pub mark_status: RecurringMarkStatus,
+    pub memo: Option<String>,
+}
+
+impl From<RecurringPayment> for RecurringPaymentDto {
+    fn from(value: RecurringPayment) -> Self {
+        Self {
+            shop_key: value.shop_key,
+            shop_name: value.shop_name,
+            kind: value.kind,
+            category_id: value.category_id,
+            category_name: value.category_name,
+            category_color: value.category_color,
+            payment_method: value.payment_method,
+            card_id: value.card_id,
+            card_name: value.card_name,
+            monthly_average: value.monthly_average,
+            annual_estimate: value.annual_estimate,
+            latest_date: format_date(value.latest_date),
+            next_expected_on: format_date(value.next_expected_on),
+            occurrence_months: value.occurrence_months,
+            is_new: value.is_new,
+            is_possibly_stopped: value.is_possibly_stopped,
+            mark_status: value.mark_status,
+            memo: value.memo,
+        }
+    }
+}
+
+/// 固定費・サブスクの検出結果と集計 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecurringSummaryDto {
+    pub as_of: String,
+    pub monthly_total: i64,
+    pub annual_total: i64,
+    pub cancel_planned_monthly_total: i64,
+    pub cancel_planned_annual_total: i64,
+    pub active_count: usize,
+    pub cancel_planned_count: usize,
+    pub items: Vec<RecurringPaymentDto>,
+    pub possibly_stopped_items: Vec<RecurringPaymentDto>,
+}
+
+impl From<RecurringSummary> for RecurringSummaryDto {
+    fn from(value: RecurringSummary) -> Self {
+        Self {
+            as_of: format_date(value.as_of),
+            monthly_total: value.monthly_total,
+            annual_total: value.annual_total,
+            cancel_planned_monthly_total: value.cancel_planned_monthly_total,
+            cancel_planned_annual_total: value.cancel_planned_annual_total,
+            active_count: value.active_count,
+            cancel_planned_count: value.cancel_planned_count,
+            items: value
+                .items
+                .into_iter()
+                .map(RecurringPaymentDto::from)
+                .collect(),
+            possibly_stopped_items: value
+                .possibly_stopped_items
+                .into_iter()
+                .map(RecurringPaymentDto::from)
+                .collect(),
+        }
+    }
+}
+
+/// 固定費マーク DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecurringMarkDto {
+    pub id: i64,
+    pub shop_key: String,
+    pub status: RecurringMarkStatus,
+    pub memo: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<RecurringMark> for RecurringMarkDto {
+    fn from(value: RecurringMark) -> Self {
+        Self {
+            id: value.id,
+            shop_key: value.shop_key,
+            status: value.status,
+            memo: value.memo,
+            created_at: format_datetime(value.created_at),
+            updated_at: format_datetime(value.updated_at),
+        }
+    }
+}
+
+/// 固定費マーク保存の引数。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertRecurringMarkArgs {
+    pub shop_key: String,
+    pub status: String,
+    pub memo: Option<String>,
+}
+
+/// 店名→カテゴリのルール一覧を取得する。
+#[tauri::command]
+pub async fn list_category_rules(
+    state: State<'_, AppState>,
+) -> Result<Vec<ShopCategoryRuleDto>, String> {
+    let items = category_rule::list_category_rules(&state.pool)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(items.into_iter().map(ShopCategoryRuleDto::from).collect())
+}
+
+/// 店名→カテゴリのルールを追加する(手動)。
+#[tauri::command]
+pub async fn create_category_rule(
+    state: State<'_, AppState>,
+    input: CreateCategoryRuleArgs,
+) -> Result<ShopCategoryRuleDto, String> {
+    let match_type = RuleMatchType::parse_input(&input.match_type).map_err(|e| e.user_message())?;
+    let created = category_rule::create_category_rule(
+        &state.pool,
+        CreateCategoryRuleInput {
+            pattern: input.pattern,
+            match_type,
+            category_id: input.category_id,
+        },
+    )
+    .await
+    .map_err(|err| err.user_message())?;
+    Ok(ShopCategoryRuleDto::from(created))
+}
+
+/// 店名→カテゴリのルールを更新する。
+#[tauri::command]
+pub async fn update_category_rule(
+    state: State<'_, AppState>,
+    input: UpdateCategoryRuleArgs,
+) -> Result<ShopCategoryRuleDto, String> {
+    let match_type = RuleMatchType::parse_input(&input.match_type).map_err(|e| e.user_message())?;
+    let updated = category_rule::update_category_rule(
+        &state.pool,
+        UpdateCategoryRuleInput {
+            id: input.id,
+            pattern: input.pattern,
+            match_type,
+            category_id: input.category_id,
+        },
+    )
+    .await
+    .map_err(|err| err.user_message())?;
+    Ok(ShopCategoryRuleDto::from(updated))
+}
+
+/// 店名→カテゴリのルールを削除する。
+#[tauri::command]
+pub async fn delete_category_rule(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    category_rule::delete_category_rule(&state.pool, id)
+        .await
+        .map_err(|err| err.user_message())
+}
+
+/// 手入力フォーム向けに、店名からカテゴリの候補を返す(`hit_count` は増やさない)。
+#[tauri::command]
+pub async fn suggest_category_for_shop(
+    state: State<'_, AppState>,
+    shop_name: String,
+) -> Result<Option<ShopCategoryRuleDto>, String> {
+    let matched = category_rule::suggest_category_for_shop(&state.pool, &shop_name)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(matched.map(ShopCategoryRuleDto::from))
+}
+
+/// 明細のカテゴリを変更し、必要に応じて学習・過去「その他」明細の一括更新を行う。
+#[tauri::command]
+pub async fn change_expense_category(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    input: ChangeExpenseCategoryArgs,
+) -> Result<ChangeExpenseCategoryResultDto, String> {
+    let result = category_rule::change_expense_category(
+        &state.pool,
+        ChangeExpenseCategoryInput {
+            id: input.id,
+            category_id: input.category_id,
+            learn_rule: input.learn_rule,
+            apply_to_past_other: input.apply_to_past_other,
+        },
+    )
+    .await
+    .map_err(|err| err.user_message())?;
+    notifications::evaluate_and_notify_best_effort(&app, &state.pool).await;
+    Ok(ChangeExpenseCategoryResultDto::from(result))
+}
+
+/// 固定費・サブスクの検出結果と集計サマリーを取得する。
+#[tauri::command]
+pub async fn get_recurring_summary(
+    state: State<'_, AppState>,
+    as_of: Option<String>,
+) -> Result<RecurringSummaryDto, String> {
+    let base_date = resolve_as_of_date(as_of.as_deref()).map_err(|err| err.user_message())?;
+    let summary = recurring::detect_recurring_overview(&state.pool, base_date)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(RecurringSummaryDto::from(summary))
+}
+
+/// 固定費に対するマーク(必要 / 解約予定 / 固定費ではない)とメモを保存する。
+#[tauri::command]
+pub async fn upsert_recurring_mark(
+    state: State<'_, AppState>,
+    input: UpsertRecurringMarkArgs,
+) -> Result<RecurringMarkDto, String> {
+    let status = RecurringMarkStatus::parse_input(&input.status).map_err(|e| e.user_message())?;
+    let saved = recurring::upsert_recurring_mark(
+        &state.pool,
+        UpsertRecurringMarkInput {
+            shop_key: input.shop_key,
+            status,
+            memo: input.memo,
+        },
+    )
+    .await
+    .map_err(|err| err.user_message())?;
+    Ok(RecurringMarkDto::from(saved))
 }

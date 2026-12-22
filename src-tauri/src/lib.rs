@@ -148,6 +148,14 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::evaluate_alerts_now,
             commands::get_notification_settings,
             commands::update_notification_settings,
+            commands::list_category_rules,
+            commands::create_category_rule,
+            commands::update_category_rule,
+            commands::delete_category_rule,
+            commands::suggest_category_for_shop,
+            commands::change_expense_category,
+            commands::get_recurring_summary,
+            commands::upsert_recurring_mark,
         ])
         .run(tauri::generate_context!())
 }

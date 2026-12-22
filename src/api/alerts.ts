@@ -88,7 +88,8 @@ export type AlertKind =
   | "WITHDRAWAL_MISMATCH"
   | "WITHDRAWAL_MISSING"
   | "PAYMENTS_FINISHED"
-  | "LOAN_COMPLETED";
+  | "LOAN_COMPLETED"
+  | "RECURRING_NEW";
 
 /** 通知の重要度。 */
 export type AlertSeverity = "INFO" | "WARNING" | "CRITICAL";

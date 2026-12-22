@@ -38,6 +38,7 @@ import {
   ColorDot,
   ColorPickerField,
 } from "../components/ColorDot";
+import { ShopCategoryRulesSection } from "../components/ShopCategoryRulesSection";
 import {
   formatCardIssuer,
   formatDateTimeJst,
@@ -1603,6 +1604,10 @@ export function SettingsPage({ emailSyncedSeq }: SettingsPageProps) {
           </form>
         )}
       </section>
+
+      <ShopCategoryRulesSection
+        expenseCategories={expenseCategoriesForSmall}
+      />
 
       <section className="panel" aria-label="カテゴリ管理">
         <div className="panel-header-row">
