@@ -9,7 +9,6 @@
   - `crates/kakeibo-core`: 業務ロジックとDB(Tauri に依存しない)。解析・突き合わせ・支払日の計算・集計・保存はすべてここに置き、`cargo test` で確かめる。
   - `src-tauri`: Tauri の command は薄くし、`kakeibo-core` を呼ぶだけにする。
 - DB は SQLite。`sqlx`(runtime は tokio、ランタイムで検査するクエリ `sqlx::query` / `query_as`)を使い、スキーマは `crates/kakeibo-core/migrations/` の連番マイグレーションで管理する。一度コミットしたマイグレーションは書き換えず、新しいファイルを足す。
-- 旧実装(Java / Spring Boot + React + Electron)は `legacy/` にある。仕様の参考にしてよいが、コードはそこから import・ビルドしない。`legacy/` は変更しない。
 
 ## コードの決まり
 
