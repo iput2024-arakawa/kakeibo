@@ -1,3 +1,23 @@
+export {
+  getCategoryBreakdown,
+  getMonthlyBalanceSummary,
+  getMonthlyTrend,
+  getPaymentMethodBreakdown,
+  getSmallExpenseSettings,
+  getSmallExpenseSummary,
+  updateSmallExpenseSettings,
+  type CategoryBreakdown,
+  type CategoryBreakdownItem,
+  type MonthlyBalancePeriod,
+  type MonthlyBalanceSummary,
+  type MonthlyTrendPoint,
+  type PaymentMethodBreakdown,
+  type PaymentMethodBreakdownItem,
+  type SmallExpenseCategoryItem,
+  type SmallExpenseSettings,
+  type SmallExpenseSummary,
+  type SmallExpenseTargetCategory,
+} from "./analytics";
 export { getAppInfo, type AppInfo } from "./app";
 export {
   cancelCardCsvImport,

@@ -1,23 +1,33 @@
 import { useEffect, useState } from "react";
 import {
   ensurePlannedIncomes,
+  getCategoryBreakdown,
   getDefaultBankAccount,
   getMonthlyExpenseTotal,
   getMonthlyIncomeSummary,
   listUpcomingPayments,
   type AppInfo,
   type BankAccount,
+  type CategoryBreakdown,
   type MonthlyIncomeSummary,
   type UpcomingPayment,
 } from "../api";
 import {
+  ChartViewToggle,
+  HorizontalSingleBarChart,
+  type SingleBarDatum,
+} from "../components/AnalyticsCharts";
+import { ColorDot } from "../components/ColorDot";
+import {
   currentYearMonth,
   formatErrorMessage,
+  formatPercent,
   formatShiftNote,
   formatSignedYen,
   formatUpcomingPaymentKind,
   formatYearMonth,
   formatYen,
+  type YearMonth,
 } from "../utils/format";
 
 type AppInfoState =
@@ -45,11 +55,18 @@ type UpcomingState =
   | { status: "ready"; items: UpcomingPayment[] }
   | { status: "error"; message: string };
 
+type CategoryBreakdownState =
+  | { status: "loading" }
+  | { status: "ready"; breakdown: CategoryBreakdown }
+  | { status: "error"; message: string };
+
 interface HomePageProps {
   appInfoState: AppInfoState;
   onNavigateTransactions: () => void;
   onNavigateIncomes: () => void;
   onNavigateCards: () => void;
+  onNavigateAnalytics: () => void;
+  onOpenCategoryTransactions: (yearMonth: YearMonth, categoryId: number) => void;
 }
 
 const HOME_UPCOMING_DAYS = 30;
@@ -59,6 +76,8 @@ export function HomePage({
   onNavigateTransactions,
   onNavigateIncomes,
   onNavigateCards,
+  onNavigateAnalytics,
+  onOpenCategoryTransactions,
 }: HomePageProps) {
   const thisMonth = currentYearMonth();
   const [expenseTotalState, setExpenseTotalState] = useState<MonthlyTotalState>(
@@ -75,6 +94,12 @@ export function HomePage({
   const [upcomingState, setUpcomingState] = useState<UpcomingState>({
     status: "loading",
   });
+  const [categoryTopState, setCategoryTopState] =
+    useState<CategoryBreakdownState>({
+      status: "loading",
+    });
+  const [showTopCategoryTable, setShowTopCategoryTable] =
+    useState<boolean>(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -185,6 +210,33 @@ export function HomePage({
     };
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    setCategoryTopState({ status: "loading" });
+
+    getCategoryBreakdown(thisMonth.year, thisMonth.month)
+      .then((breakdown) => {
+        if (!cancelled) {
+          setCategoryTopState({ status: "ready", breakdown });
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setCategoryTopState({
+            status: "error",
+            message: formatErrorMessage(
+              error,
+              "今月のカテゴリ別支出の取得に失敗しました。",
+            ),
+          });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [thisMonth.year, thisMonth.month]);
+
   const upcomingTotal =
     upcomingState.status === "ready"
       ? upcomingState.items.reduce((sum, item) => sum + item.amount, 0)
@@ -199,6 +251,40 @@ export function HomePage({
     monthlyIncomeCombined !== null && expenseTotalState.status === "ready"
       ? monthlyIncomeCombined - expenseTotalState.total
       : null;
+
+  const top5Categories =
+    categoryTopState.status === "ready"
+      ? categoryTopState.breakdown.items
+          .filter((item) => item.amount > 0)
+          .slice(0, 5)
+      : [];
+
+  const top5BarData: SingleBarDatum[] = top5Categories.map((item) => ({
+    key:
+      item.categoryId !== null
+        ? `home-cat-${item.categoryId}`
+        : `home-cat-${item.categoryName}`,
+    label: item.categoryName,
+    amount: item.amount,
+    share: item.share,
+    dotColor: item.categoryColor,
+    confirmedAmount: item.confirmedAmount,
+    provisionalAmount: item.provisionalAmount,
+    loanAmount: item.loanAmount,
+    clickable: item.categoryId !== null,
+  }));
+
+  const handleSelectTopCategory = (datum: SingleBarDatum) => {
+    const match = top5Categories.find(
+      (item) =>
+        (item.categoryId !== null
+          ? `home-cat-${item.categoryId}`
+          : `home-cat-${item.categoryName}`) === datum.key,
+    );
+    if (match && match.categoryId !== null) {
+      onOpenCategoryTransactions(thisMonth, match.categoryId);
+    }
+  };
 
   return (
     <div className="page-stack">
@@ -358,6 +444,88 @@ export function HomePage({
           </div>
         </section>
       </div>
+
+      <section className="panel" aria-label="今月のカテゴリ別支出 上位5件">
+        <div className="panel-header-row">
+          <div>
+            <h2 className="panel-title">今月のカテゴリ別支出(上位5件)</h2>
+            <p className="muted-text section-subnote">
+              {formatYearMonth(thisMonth)} の支出が多いカテゴリです(ローン返済を含む)。
+            </p>
+          </div>
+          <div className="row-actions">
+            <ChartViewToggle
+              showTable={showTopCategoryTable}
+              onToggle={setShowTopCategoryTable}
+              ariaLabel="今月のカテゴリ別支出の表示切り替え"
+            />
+            <button
+              type="button"
+              className="button button-secondary button-small"
+              onClick={onNavigateAnalytics}
+            >
+              分析を見る
+            </button>
+          </div>
+        </div>
+
+        {categoryTopState.status === "loading" && (
+          <p className="muted-text">読み込み中...</p>
+        )}
+        {categoryTopState.status === "error" && (
+          <p className="error-text" role="alert">
+            {categoryTopState.message}
+          </p>
+        )}
+        {categoryTopState.status === "ready" &&
+          (showTopCategoryTable ? (
+            top5Categories.length === 0 ? (
+              <p className="muted-text">今月の支出はまだありません。</p>
+            ) : (
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>カテゴリ</th>
+                      <th className="col-numeric">金額</th>
+                      <th className="col-numeric">割合</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {top5Categories.map((item) => (
+                      <tr
+                        key={
+                          item.categoryId ?? `home-virtual-${item.categoryName}`
+                        }
+                      >
+                        <td>
+                          <span className="category-label-inline">
+                            <ColorDot color={item.categoryColor} />
+                            <span>{item.categoryName}</span>
+                          </span>
+                        </td>
+                        <td className="col-numeric amount-cell">
+                          {formatYen(item.amount)}
+                        </td>
+                        <td className="col-numeric">
+                          {formatPercent(item.share)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )
+          ) : (
+            <HorizontalSingleBarChart
+              items={top5BarData}
+              compact
+              onSelectItem={handleSelectTopCategory}
+              clickHint="クリックで明細を絞り込んで開く"
+              emptyMessage="今月の支出はまだありません。"
+            />
+          ))}
+      </section>
 
       <section className="panel" aria-label="今後30日の支払い予定">
         <div className="panel-header-row">

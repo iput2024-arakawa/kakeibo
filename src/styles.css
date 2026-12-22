@@ -29,6 +29,15 @@
   --danger-hover: #922e2e;
   --focus-ring: #2e6b5a;
 
+  /* グラフ系列色(役割別) */
+  --series-income: #257de0;
+  --series-expense: #f47230;
+  --series-single: var(--series-income);
+  --chart-grid: rgba(31, 36, 33, 0.08);
+  --chart-axis: #c5c1b6;
+  --chart-zero-line: #8d9490;
+  --chart-hover-band: rgba(31, 36, 33, 0.045);
+
   --sidebar-width: 216px;
   --radius-sm: 6px;
   --radius-md: 8px;
@@ -64,6 +73,15 @@
     --danger: #d46363;
     --danger-hover: #e07676;
     --focus-ring: #7cc9b2;
+
+    /* グラフ系列色(ダークモード) */
+    --series-income: #338ced;
+    --series-expense: #e76624;
+    --series-single: var(--series-income);
+    --chart-grid: rgba(236, 239, 237, 0.09);
+    --chart-axis: #404a46;
+    --chart-zero-line: #6b7570;
+    --chart-hover-band: rgba(236, 239, 237, 0.055);
   }
 }
 
@@ -1482,4 +1500,302 @@ body {
 
 .gmail-failed-section {
   padding-top: 4px;
+}
+
+/* 機能6: 分析画面・グラフ・ツールチップ・少額支出設定 */
+.analytics-period-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px 20px;
+}
+
+.analytics-span-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.analytics-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.analytics-kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.analytics-kpi-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.analytics-kpi-value {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.analytics-kpi-delta {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.analytics-kpi-breakdown {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.analytics-needs-review-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-warning);
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.link-button {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-accent);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.link-button:hover {
+  opacity: 0.8;
+}
+
+.delta-good {
+  color: var(--text-accent);
+}
+
+.delta-bad {
+  color: var(--text-error);
+}
+
+.delta-neutral {
+  color: var(--text-secondary);
+}
+
+.chart-block {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.chart-legend {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.chart-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chart-legend-swatch {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.series-fill-income {
+  fill: var(--series-income);
+}
+
+.series-fill-income-tint {
+  fill: var(--series-income);
+  fill-opacity: 0.18;
+}
+
+.series-stroke-income {
+  stroke: var(--series-income);
+}
+
+.series-fill-expense {
+  fill: var(--series-expense);
+}
+
+.series-fill-expense-tint {
+  fill: var(--series-expense);
+  fill-opacity: 0.18;
+}
+
+.series-stroke-expense {
+  stroke: var(--series-expense);
+}
+
+.chart-canvas {
+  width: 100%;
+  min-width: 0;
+}
+
+.chart-canvas-clickable .recharts-bar-rectangle {
+  cursor: pointer;
+}
+
+.chart-y-tick.is-clickable {
+  cursor: pointer;
+}
+
+.chart-y-tick.is-clickable:hover text {
+  text-decoration: underline;
+}
+
+.chart-tooltip {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+  color: var(--text-primary);
+  font-size: 12px;
+  min-width: 168px;
+}
+
+.chart-tooltip-title {
+  font-weight: 600;
+  margin-bottom: 6px;
+  color: var(--text-primary);
+}
+
+.chart-tooltip-list {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.chart-tooltip-row,
+.chart-tooltip-subrow {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 14px;
+}
+
+.chart-tooltip-row dt {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.chart-tooltip-row dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.chart-tooltip-subrow dt {
+  padding-left: 8px;
+  color: var(--text-secondary);
+}
+
+.chart-tooltip-subrow dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.chart-tooltip-divider {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.chart-tooltip-hint {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.category-label-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.table-sort-button {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.table-sort-button:hover {
+  color: var(--text-primary);
+}
+
+.small-expense-summary-row {
+  display: flex;
+  align-items: baseline;
+  gap: 32px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.small-threshold-field {
+  max-width: 260px;
+}
+
+.category-checkbox-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 8px 12px;
+}
+
+.category-checkbox-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-subtle);
+  font-size: 13px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.category-checkbox-item.is-inactive {
+  color: var(--text-secondary);
+  opacity: 0.78;
+}
+
+@media (max-width: 900px) {
+  .analytics-kpi-grid {
+    grid-template-columns: 1fr;
+  }
 }

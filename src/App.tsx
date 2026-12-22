@@ -8,13 +8,18 @@ import {
   type CsvDetectedPayload,
   type EmailSyncedPayload,
 } from "./api";
+import { AnalyticsPage } from "./pages/AnalyticsPage";
 import { CardsPage } from "./pages/CardsPage";
 import { HomePage } from "./pages/HomePage";
 import { IncomesPage } from "./pages/IncomesPage";
 import { ReviewPage } from "./pages/ReviewPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TransactionsPage } from "./pages/TransactionsPage";
-import { formatCardIssuer, formatErrorMessage } from "./utils/format";
+import {
+  formatCardIssuer,
+  formatErrorMessage,
+  type YearMonth,
+} from "./utils/format";
 
 type PageId =
   | "home"
@@ -56,6 +61,11 @@ export function App() {
     useState<CsvDetectedPayload | null>(null);
   const [csvDetectedSeq, setCsvDetectedSeq] = useState<number>(0);
   const [emailSyncedSeq, setEmailSyncedSeq] = useState<number>(0);
+  const [transactionsInitialFilter, setTransactionsInitialFilter] = useState<{
+    yearMonth: YearMonth;
+    categoryId: number;
+    seq: number;
+  } | null>(null);
 
   const refreshBadgeCounts = useCallback(() => {
     countPendingDeposits()
@@ -184,7 +194,23 @@ export function App() {
   }, [refreshBadgeCounts]);
 
   const handleSelectPage = (page: PageId) => {
+    if (page !== "transactions") {
+      setTransactionsInitialFilter(null);
+    }
     setActivePage(page);
+    refreshBadgeCounts();
+  };
+
+  const handleOpenCategoryTransactions = (
+    yearMonth: YearMonth,
+    categoryId: number,
+  ) => {
+    setTransactionsInitialFilter((prev) => ({
+      yearMonth,
+      categoryId,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+    setActivePage("transactions");
     refreshBadgeCounts();
   };
 
@@ -288,12 +314,15 @@ export function App() {
             onNavigateTransactions={() => handleSelectPage("transactions")}
             onNavigateIncomes={() => handleSelectPage("incomes")}
             onNavigateCards={() => handleSelectPage("cards")}
+            onNavigateAnalytics={() => handleSelectPage("analytics")}
+            onOpenCategoryTransactions={handleOpenCategoryTransactions}
           />
         )}
         {activePage === "transactions" && (
           <TransactionsPage
             csvDetectedSeq={csvDetectedSeq}
             emailSyncedSeq={emailSyncedSeq}
+            initialFilter={transactionsInitialFilter}
             onNeedsReviewCountChange={setNeedsReviewCount}
             onNavigateReview={() => handleSelectPage("review")}
           />
@@ -311,19 +340,18 @@ export function App() {
           />
         )}
         {activePage === "cards" && <CardsPage />}
+        {activePage === "analytics" && (
+          <AnalyticsPage
+            csvDetectedSeq={csvDetectedSeq}
+            emailSyncedSeq={emailSyncedSeq}
+            onOpenCategoryTransactions={handleOpenCategoryTransactions}
+            onNavigateReview={() => handleSelectPage("review")}
+            onNavigateSettings={() => handleSelectPage("settings")}
+          />
+        )}
         {activePage === "settings" && (
           <SettingsPage emailSyncedSeq={emailSyncedSeq} />
         )}
-        {activePage !== "home" &&
-          activePage !== "transactions" &&
-          activePage !== "review" &&
-          activePage !== "incomes" &&
-          activePage !== "cards" &&
-          activePage !== "settings" && (
-            <section className="panel" aria-label="画面の状態">
-              <p className="placeholder-text">準備中</p>
-            </section>
-          )}
       </main>
     </div>
   );

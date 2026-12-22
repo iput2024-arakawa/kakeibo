@@ -6,6 +6,12 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+use kakeibo_core::analytics::{
+    self, CategoryBreakdown, CategoryBreakdownItem, MonthlyBalancePeriod, MonthlyBalanceSummary,
+    MonthlyTrendPoint, PaymentMethodBreakdown, PaymentMethodBreakdownItem,
+    SmallExpenseCategoryItem, SmallExpenseSettings, SmallExpenseSummary,
+    SmallExpenseTargetCategory,
+};
 use kakeibo_core::bank_import::{
     self, BankAccount, BankCsvFoundBy, BankCsvPreview, BankImportResult, PendingBankCsvImport,
     PendingDeposit, ResolveDepositAsIncomeInput, MAX_BANK_CSV_BYTES,
@@ -2091,4 +2097,415 @@ pub async fn list_failed_email_messages(
 #[tauri::command]
 pub async fn disconnect_gmail(state: State<'_, AppState>) -> Result<GmailStatus, String> {
     state.gmail.disconnect(&state.pool).await
+}
+
+// ============================================================
+// 機能6: 可視化(分析画面)向け集計・設定コマンド
+// ============================================================
+
+/// 1か月分の収支内訳 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonthlyBalancePeriodDto {
+    pub year: i32,
+    pub month: u32,
+    pub confirmed_income: i64,
+    pub planned_income: i64,
+    pub total_income: i64,
+    pub confirmed_expense: i64,
+    pub provisional_expense: i64,
+    pub loan_repayment: i64,
+    pub total_expense: i64,
+    pub needs_review_expense: i64,
+    pub needs_review_count: i64,
+    pub balance: i64,
+}
+
+impl From<MonthlyBalancePeriod> for MonthlyBalancePeriodDto {
+    fn from(value: MonthlyBalancePeriod) -> Self {
+        Self {
+            year: value.year,
+            month: value.month,
+            confirmed_income: value.confirmed_income,
+            planned_income: value.planned_income,
+            total_income: value.total_income,
+            confirmed_expense: value.confirmed_expense,
+            provisional_expense: value.provisional_expense,
+            loan_repayment: value.loan_repayment,
+            total_expense: value.total_expense,
+            needs_review_expense: value.needs_review_expense,
+            needs_review_count: value.needs_review_count,
+            balance: value.balance,
+        }
+    }
+}
+
+/// 指定月と前月の収支サマリー DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonthlyBalanceSummaryDto {
+    pub current: MonthlyBalancePeriodDto,
+    pub previous: MonthlyBalancePeriodDto,
+    pub income_diff: i64,
+    pub income_change_rate: Option<f64>,
+    pub expense_diff: i64,
+    pub expense_change_rate: Option<f64>,
+    pub balance_diff: i64,
+    pub balance_change_rate: Option<f64>,
+}
+
+impl From<MonthlyBalanceSummary> for MonthlyBalanceSummaryDto {
+    fn from(value: MonthlyBalanceSummary) -> Self {
+        Self {
+            current: MonthlyBalancePeriodDto::from(value.current),
+            previous: MonthlyBalancePeriodDto::from(value.previous),
+            income_diff: value.income_diff,
+            income_change_rate: value.income_change_rate,
+            expense_diff: value.expense_diff,
+            expense_change_rate: value.expense_change_rate,
+            balance_diff: value.balance_diff,
+            balance_change_rate: value.balance_change_rate,
+        }
+    }
+}
+
+/// 月ごとの推移 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonthlyTrendPointDto {
+    pub year: i32,
+    pub month: u32,
+    pub year_month: String,
+    pub confirmed_income: i64,
+    pub planned_income: i64,
+    pub total_income: i64,
+    pub confirmed_expense: i64,
+    pub provisional_expense: i64,
+    pub loan_repayment: i64,
+    pub total_expense: i64,
+    pub needs_review_expense: i64,
+    pub balance: i64,
+}
+
+impl From<MonthlyTrendPoint> for MonthlyTrendPointDto {
+    fn from(value: MonthlyTrendPoint) -> Self {
+        Self {
+            year: value.year,
+            month: value.month,
+            year_month: value.year_month,
+            confirmed_income: value.confirmed_income,
+            planned_income: value.planned_income,
+            total_income: value.total_income,
+            confirmed_expense: value.confirmed_expense,
+            provisional_expense: value.provisional_expense,
+            loan_repayment: value.loan_repayment,
+            total_expense: value.total_expense,
+            needs_review_expense: value.needs_review_expense,
+            balance: value.balance,
+        }
+    }
+}
+
+/// カテゴリ別支出項目 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryBreakdownItemDto {
+    pub category_id: Option<i64>,
+    pub category_name: String,
+    pub category_color: String,
+    pub amount: i64,
+    pub confirmed_amount: i64,
+    pub provisional_amount: i64,
+    pub loan_amount: i64,
+    pub share: f64,
+    pub previous_amount: i64,
+    pub diff: i64,
+    pub change_rate: Option<f64>,
+}
+
+impl From<CategoryBreakdownItem> for CategoryBreakdownItemDto {
+    fn from(value: CategoryBreakdownItem) -> Self {
+        Self {
+            category_id: value.category_id,
+            category_name: value.category_name,
+            category_color: value.category_color,
+            amount: value.amount,
+            confirmed_amount: value.confirmed_amount,
+            provisional_amount: value.provisional_amount,
+            loan_amount: value.loan_amount,
+            share: value.share,
+            previous_amount: value.previous_amount,
+            diff: value.diff,
+            change_rate: value.change_rate,
+        }
+    }
+}
+
+/// カテゴリ別支出集計 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryBreakdownDto {
+    pub year: i32,
+    pub month: u32,
+    pub total_amount: i64,
+    pub previous_total_amount: i64,
+    pub items: Vec<CategoryBreakdownItemDto>,
+}
+
+impl From<CategoryBreakdown> for CategoryBreakdownDto {
+    fn from(value: CategoryBreakdown) -> Self {
+        Self {
+            year: value.year,
+            month: value.month,
+            total_amount: value.total_amount,
+            previous_total_amount: value.previous_total_amount,
+            items: value
+                .items
+                .into_iter()
+                .map(CategoryBreakdownItemDto::from)
+                .collect(),
+        }
+    }
+}
+
+/// 支払方法別支出項目 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaymentMethodBreakdownItemDto {
+    pub key: String,
+    pub label: String,
+    pub payment_method: Option<PaymentMethod>,
+    pub card_id: Option<i64>,
+    pub amount: i64,
+    pub confirmed_amount: i64,
+    pub provisional_amount: i64,
+    pub loan_amount: i64,
+    pub count: i64,
+    pub share: f64,
+}
+
+impl From<PaymentMethodBreakdownItem> for PaymentMethodBreakdownItemDto {
+    fn from(value: PaymentMethodBreakdownItem) -> Self {
+        Self {
+            key: value.key,
+            label: value.label,
+            payment_method: value.payment_method,
+            card_id: value.card_id,
+            amount: value.amount,
+            confirmed_amount: value.confirmed_amount,
+            provisional_amount: value.provisional_amount,
+            loan_amount: value.loan_amount,
+            count: value.count,
+            share: value.share,
+        }
+    }
+}
+
+/// 支払方法別支出集計 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaymentMethodBreakdownDto {
+    pub year: i32,
+    pub month: u32,
+    pub total_amount: i64,
+    pub items: Vec<PaymentMethodBreakdownItemDto>,
+}
+
+impl From<PaymentMethodBreakdown> for PaymentMethodBreakdownDto {
+    fn from(value: PaymentMethodBreakdown) -> Self {
+        Self {
+            year: value.year,
+            month: value.month,
+            total_amount: value.total_amount,
+            items: value
+                .items
+                .into_iter()
+                .map(PaymentMethodBreakdownItemDto::from)
+                .collect(),
+        }
+    }
+}
+
+/// 少額の支払いの設定 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmallExpenseSettingsDto {
+    pub threshold: i64,
+    pub category_ids: Vec<i64>,
+}
+
+impl From<SmallExpenseSettings> for SmallExpenseSettingsDto {
+    fn from(value: SmallExpenseSettings) -> Self {
+        Self {
+            threshold: value.threshold,
+            category_ids: value.category_ids,
+        }
+    }
+}
+
+/// 少額の支払いの対象カテゴリ DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmallExpenseTargetCategoryDto {
+    pub id: i64,
+    pub name: String,
+    pub color: String,
+}
+
+impl From<SmallExpenseTargetCategory> for SmallExpenseTargetCategoryDto {
+    fn from(value: SmallExpenseTargetCategory) -> Self {
+        Self {
+            id: value.id,
+            name: value.name,
+            color: value.color,
+        }
+    }
+}
+
+/// 少額の支払いのカテゴリ別内訳 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmallExpenseCategoryItemDto {
+    pub category_id: i64,
+    pub category_name: String,
+    pub category_color: String,
+    pub count: i64,
+    pub total_amount: i64,
+}
+
+impl From<SmallExpenseCategoryItem> for SmallExpenseCategoryItemDto {
+    fn from(value: SmallExpenseCategoryItem) -> Self {
+        Self {
+            category_id: value.category_id,
+            category_name: value.category_name,
+            category_color: value.category_color,
+            count: value.count,
+            total_amount: value.total_amount,
+        }
+    }
+}
+
+/// 少額の支払い集計 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmallExpenseSummaryDto {
+    pub year: i32,
+    pub month: u32,
+    pub threshold: i64,
+    pub target_categories: Vec<SmallExpenseTargetCategoryDto>,
+    pub total_count: i64,
+    pub total_amount: i64,
+    pub by_category: Vec<SmallExpenseCategoryItemDto>,
+}
+
+impl From<SmallExpenseSummary> for SmallExpenseSummaryDto {
+    fn from(value: SmallExpenseSummary) -> Self {
+        Self {
+            year: value.year,
+            month: value.month,
+            threshold: value.threshold,
+            target_categories: value
+                .target_categories
+                .into_iter()
+                .map(SmallExpenseTargetCategoryDto::from)
+                .collect(),
+            total_count: value.total_count,
+            total_amount: value.total_amount,
+            by_category: value
+                .by_category
+                .into_iter()
+                .map(SmallExpenseCategoryItemDto::from)
+                .collect(),
+        }
+    }
+}
+
+/// 指定月と前月の収支サマリーを取得する。
+#[tauri::command]
+pub async fn get_monthly_balance_summary(
+    state: State<'_, AppState>,
+    year: i32,
+    month: u32,
+) -> Result<MonthlyBalanceSummaryDto, String> {
+    let summary = analytics::get_monthly_balance_summary(&state.pool, year, month)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(MonthlyBalanceSummaryDto::from(summary))
+}
+
+/// 指定月までの N か月(6 または 12)の月次推移を取得する。
+#[tauri::command]
+pub async fn get_monthly_trend(
+    state: State<'_, AppState>,
+    year: i32,
+    month: u32,
+    months: u32,
+) -> Result<Vec<MonthlyTrendPointDto>, String> {
+    let points = analytics::get_monthly_trend(&state.pool, year, month, months)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(points.into_iter().map(MonthlyTrendPointDto::from).collect())
+}
+
+/// 指定月のカテゴリ別支出(前月比つき)を取得する。
+#[tauri::command]
+pub async fn get_category_breakdown(
+    state: State<'_, AppState>,
+    year: i32,
+    month: u32,
+) -> Result<CategoryBreakdownDto, String> {
+    let breakdown = analytics::get_category_breakdown(&state.pool, year, month)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(CategoryBreakdownDto::from(breakdown))
+}
+
+/// 指定月の支払方法別支出を取得する。
+#[tauri::command]
+pub async fn get_payment_method_breakdown(
+    state: State<'_, AppState>,
+    year: i32,
+    month: u32,
+) -> Result<PaymentMethodBreakdownDto, String> {
+    let breakdown = analytics::get_payment_method_breakdown(&state.pool, year, month)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(PaymentMethodBreakdownDto::from(breakdown))
+}
+
+/// 指定月の少額の支払いを取得する。
+#[tauri::command]
+pub async fn get_small_expense_summary(
+    state: State<'_, AppState>,
+    year: i32,
+    month: u32,
+) -> Result<SmallExpenseSummaryDto, String> {
+    let summary = analytics::get_small_expense_summary(&state.pool, year, month)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(SmallExpenseSummaryDto::from(summary))
+}
+
+/// 少額の支払いの設定を取得する。
+#[tauri::command]
+pub async fn get_small_expense_settings(
+    state: State<'_, AppState>,
+) -> Result<SmallExpenseSettingsDto, String> {
+    let settings = analytics::get_small_expense_settings(&state.pool)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(SmallExpenseSettingsDto::from(settings))
+}
+
+/// 少額の支払いの設定を保存する。
+#[tauri::command]
+pub async fn update_small_expense_settings(
+    state: State<'_, AppState>,
+    threshold: i64,
+    category_ids: Vec<i64>,
+) -> Result<SmallExpenseSettingsDto, String> {
+    let settings = analytics::update_small_expense_settings(&state.pool, threshold, category_ids)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(SmallExpenseSettingsDto::from(settings))
 }

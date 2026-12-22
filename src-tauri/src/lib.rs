@@ -121,6 +121,13 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::get_gmail_sync_state,
             commands::list_failed_email_messages,
             commands::disconnect_gmail,
+            commands::get_monthly_balance_summary,
+            commands::get_monthly_trend,
+            commands::get_category_breakdown,
+            commands::get_payment_method_breakdown,
+            commands::get_small_expense_summary,
+            commands::get_small_expense_settings,
+            commands::update_small_expense_settings,
         ])
         .run(tauri::generate_context!())
 }

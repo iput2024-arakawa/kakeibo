@@ -224,3 +224,48 @@ export function formatDateTimeJst(raw: string): string {
   }
   return raw;
 }
+
+/** 割合(%)を小数第1位まで整形する(例: `24.5%`)。 */
+export function formatPercent(value: number): string {
+  return `${value.toFixed(1)}%`;
+}
+
+/** 増減率(%)を符号付きで整形する(例: `+12.3%` / `-4.5%` / `0.0%`)。 */
+export function formatSignedPercent(value: number): string {
+  if (value > 0) {
+    return `+${value.toFixed(1)}%`;
+  }
+  if (value < 0) {
+    return `-${Math.abs(value).toFixed(1)}%`;
+  }
+  return "0.0%";
+}
+
+/** グラフの金額軸向けに短い表記へ整形する(例: `¥20万`, `-¥5千`, `¥0`)。 */
+export function formatAxisYen(amount: number): string {
+  const abs = Math.abs(amount);
+  const sign = amount < 0 ? "-" : "";
+  if (abs === 0) {
+    return "¥0";
+  }
+  if (abs >= 10_000) {
+    const man = abs / 10_000;
+    const label = Number.isInteger(man)
+      ? man.toLocaleString("ja-JP")
+      : man.toFixed(1);
+    return `${sign}¥${label}万`;
+  }
+  return `${sign}¥${abs.toLocaleString("ja-JP")}`;
+}
+
+/** 推移グラフの月ラベル(`2026-01` -> `26/1` または `2月`)。 */
+export function formatTrendMonthLabel(
+  year: number,
+  month: number,
+  showYear: boolean,
+): string {
+  if (showYear || month === 1) {
+    return `${String(year).slice(-2)}/${month}`;
+  }
+  return `${month}月`;
+}

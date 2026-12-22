@@ -6,6 +6,7 @@ import {
   disconnectGmail,
   getGmailStatus,
   getGmailSyncState,
+  getSmallExpenseSettings,
   getWatchSettings,
   listCategories,
   listFailedEmailMessages,
@@ -15,6 +16,7 @@ import {
   syncGmailNow,
   updateCategory,
   updateGmailSyncStartOn,
+  updateSmallExpenseSettings,
   updateWatchSettings,
   type Category,
   type CategoryKind,
@@ -98,6 +100,17 @@ export function SettingsPage({ emailSyncedSeq }: SettingsPageProps) {
   const [watchSaving, setWatchSaving] = useState<boolean>(false);
   const [watchError, setWatchError] = useState<string | null>(null);
   const [watchNotice, setWatchNotice] = useState<string | null>(null);
+
+  // 分析(少額の支払い)設定
+  const [expenseCategoriesForSmall, setExpenseCategoriesForSmall] = useState<
+    Category[]
+  >([]);
+  const [smallThresholdInput, setSmallThresholdInput] = useState<string>("1000");
+  const [smallCategoryIds, setSmallCategoryIds] = useState<number[]>([]);
+  const [smallLoading, setSmallLoading] = useState<boolean>(true);
+  const [smallSaving, setSmallSaving] = useState<boolean>(false);
+  const [smallError, setSmallError] = useState<string | null>(null);
+  const [smallNotice, setSmallNotice] = useState<string | null>(null);
 
   // Gmail 連携
   const [gmailStatus, setGmailStatus] = useState<GmailStatus | null>(null);
@@ -303,6 +316,81 @@ export function SettingsPage({ emailSyncedSeq }: SettingsPageProps) {
     void loadWatchSettings();
   }, [loadWatchSettings]);
 
+  const loadSmallExpenseSettings = useCallback(async () => {
+    setSmallLoading(true);
+    setSmallError(null);
+    try {
+      const [settings, expenseCats] = await Promise.all([
+        getSmallExpenseSettings(),
+        listCategories({ kind: "EXPENSE", includeInactive: true }),
+      ]);
+      setExpenseCategoriesForSmall(expenseCats);
+      setSmallThresholdInput(String(settings.threshold));
+      setSmallCategoryIds(settings.categoryIds);
+    } catch (error: unknown) {
+      setSmallError(
+        formatErrorMessage(error, "少額の支払い設定の読み込みに失敗しました。"),
+      );
+    } finally {
+      setSmallLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadSmallExpenseSettings();
+  }, [loadSmallExpenseSettings]);
+
+  const handleToggleSmallCategory = (categoryId: number) => {
+    setSmallNotice(null);
+    setSmallCategoryIds((prev) =>
+      prev.includes(categoryId)
+        ? prev.filter((id) => id !== categoryId)
+        : [...prev, categoryId],
+    );
+  };
+
+  const handleSaveSmallExpenseSettings = async (event: FormEvent) => {
+    event.preventDefault();
+    setSmallError(null);
+    setSmallNotice(null);
+
+    const cleaned = smallThresholdInput.trim().replaceAll(",", "");
+    if (!/^\d+$/.test(cleaned)) {
+      setSmallError("しきい値は 1 円以上の整数で入力してください。");
+      return;
+    }
+    const parsedThreshold = Number(cleaned);
+    if (
+      !Number.isSafeInteger(parsedThreshold) ||
+      parsedThreshold < 1 ||
+      parsedThreshold > 100_000_000
+    ) {
+      setSmallError("しきい値は 1〜100,000,000 円の範囲で入力してください。");
+      return;
+    }
+    if (smallCategoryIds.length === 0) {
+      setSmallError("対象カテゴリを 1 つ以上選んでください。");
+      return;
+    }
+
+    setSmallSaving(true);
+    try {
+      const updated = await updateSmallExpenseSettings(
+        parsedThreshold,
+        smallCategoryIds,
+      );
+      setSmallThresholdInput(String(updated.threshold));
+      setSmallCategoryIds(updated.categoryIds);
+      setSmallNotice("少額の支払いの設定を保存しました。");
+    } catch (error: unknown) {
+      setSmallError(
+        formatErrorMessage(error, "少額の支払い設定の保存に失敗しました。"),
+      );
+    } finally {
+      setSmallSaving(false);
+    }
+  };
+
   const handleChooseWatchFolder = async () => {
     setWatchError(null);
     setWatchNotice(null);
@@ -368,6 +456,9 @@ export function SettingsPage({ emailSyncedSeq }: SettingsPageProps) {
     try {
       const items = await listCategories({ kind, includeInactive: true });
       setCategories(items);
+      if (kind === "EXPENSE") {
+        setExpenseCategoriesForSmall(items);
+      }
     } catch (error: unknown) {
       setListError(
         formatErrorMessage(error, "カテゴリの読み込みに失敗しました。"),
@@ -938,6 +1029,95 @@ export function SettingsPage({ emailSyncedSeq }: SettingsPageProps) {
                 disabled={watchSaving}
               >
                 {watchSaving ? "保存中..." : "監視設定を保存"}
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
+
+      <section className="panel" aria-label="少額の支払いの設定">
+        <div className="panel-header-row">
+          <div>
+            <h2 className="panel-title">分析(少額の支払い)の設定</h2>
+            <p className="muted-text section-subnote">
+              「分析」画面の「少額の支払い」で集計するしきい値(金額未満)と対象カテゴリを設定します(既定: 1,000円未満・食費/日用品/その他)。
+            </p>
+          </div>
+        </div>
+
+        {smallLoading ? (
+          <p className="muted-text">読み込み中...</p>
+        ) : (
+          <form
+            className="watch-settings-form"
+            onSubmit={handleSaveSmallExpenseSettings}
+            noValidate
+          >
+            <div className="form-field small-threshold-field">
+              <label className="field-label" htmlFor="small-expense-threshold">
+                しきい値(この金額未満を集計・円)
+              </label>
+              <input
+                id="small-expense-threshold"
+                type="text"
+                inputMode="numeric"
+                className="text-input numeric-input"
+                value={smallThresholdInput}
+                onChange={(e) => {
+                  setSmallNotice(null);
+                  setSmallThresholdInput(e.target.value);
+                }}
+              />
+            </div>
+
+            <div className="form-field">
+              <span className="field-label">対象カテゴリ</span>
+              <div className="category-checkbox-grid">
+                {expenseCategoriesForSmall.map((cat) => {
+                  const checked = smallCategoryIds.includes(cat.id);
+                  return (
+                    <label
+                      key={cat.id}
+                      className={
+                        cat.isActive
+                          ? "category-checkbox-item"
+                          : "category-checkbox-item is-inactive"
+                      }
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => handleToggleSmallCategory(cat.id)}
+                      />
+                      <ColorDot color={cat.color} />
+                      <span>
+                        {cat.name}
+                        {!cat.isActive ? " (無効)" : ""}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            {smallError && (
+              <p className="error-text form-error" role="alert">
+                {smallError}
+              </p>
+            )}
+            {smallNotice && (
+              <p className="info-banner watch-notice" role="status">
+                {smallNotice}
+              </p>
+            )}
+
+            <div className="form-actions">
+              <button
+                type="submit"
+                className="button button-primary"
+                disabled={smallSaving}
+              >
+                {smallSaving ? "保存中..." : "少額の支払い設定を保存"}
               </button>
             </div>
           </form>

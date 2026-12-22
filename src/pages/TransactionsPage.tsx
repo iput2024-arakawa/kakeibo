@@ -41,6 +41,11 @@ import {
 interface TransactionsPageProps {
   csvDetectedSeq: number;
   emailSyncedSeq: number;
+  initialFilter?: {
+    yearMonth: YearMonth;
+    categoryId: number;
+    seq: number;
+  } | null;
   onNeedsReviewCountChange: (count: number) => void;
   onNavigateReview: () => void;
 }
@@ -102,11 +107,23 @@ function statusBadgeClass(status: TransactionStatus): string {
 export function TransactionsPage({
   csvDetectedSeq,
   emailSyncedSeq,
+  initialFilter,
   onNeedsReviewCountChange,
   onNavigateReview,
 }: TransactionsPageProps) {
-  const [yearMonth, setYearMonth] = useState<YearMonth>(currentYearMonth);
-  const [selectedCategoryId, setSelectedCategoryId] = useState<string>("");
+  const [yearMonth, setYearMonth] = useState<YearMonth>(
+    () => initialFilter?.yearMonth ?? currentYearMonth(),
+  );
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>(() =>
+    initialFilter ? String(initialFilter.categoryId) : "",
+  );
+
+  useEffect(() => {
+    if (initialFilter) {
+      setYearMonth(initialFilter.yearMonth);
+      setSelectedCategoryId(String(initialFilter.categoryId));
+    }
+  }, [initialFilter]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [cards, setCards] = useState<Card[]>([]);
   const [monthlyData, setMonthlyData] = useState<MonthlyExpenses | null>(null);
