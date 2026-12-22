@@ -15,6 +15,7 @@ pub struct AppState {
 /// Tauri アプリケーションを初期化して起動する。
 pub fn run() -> Result<(), tauri::Error> {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let db_path = data_dir.join("kakeibo.db");
@@ -48,6 +49,23 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::create_loan,
             commands::update_loan,
             commands::set_loan_active,
+            commands::ensure_planned_incomes,
+            commands::list_monthly_incomes,
+            commands::monthly_income_summary,
+            commands::create_manual_income,
+            commands::update_income,
+            commands::discard_income,
+            commands::list_recurring_incomes,
+            commands::create_recurring_income,
+            commands::update_recurring_income,
+            commands::set_recurring_income_active,
+            commands::get_default_bank_account,
+            commands::preview_bank_csv,
+            commands::import_bank_csv,
+            commands::list_pending_deposits,
+            commands::count_pending_deposits,
+            commands::resolve_deposit_as_income,
+            commands::resolve_deposit_as_ignored,
         ])
         .run(tauri::generate_context!())
 }

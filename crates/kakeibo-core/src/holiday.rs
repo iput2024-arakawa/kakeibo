@@ -68,6 +68,22 @@ pub fn next_bank_business_day(date: NaiveDate) -> NaiveDate {
     current
 }
 
+/// 指定した日付が銀行の営業日ならそのまま返し、休業日(土日・祝日・12/31〜1/3)なら前の銀行営業日を返す。
+pub fn previous_bank_business_day(date: NaiveDate) -> NaiveDate {
+    let mut current = date;
+    // 連休が何日続いても有限回(日本の祝日・年末年始で最大 10 日程度)で銀行営業日に達する。
+    for _ in 0..31 {
+        if is_bank_business_day(current) {
+            return current;
+        }
+        match current.pred_opt() {
+            Some(prev) => current = prev,
+            None => return current,
+        }
+    }
+    current
+}
+
 /// 祝日法上の「国民の祝日」(振替休日・国民の休日を除く)であれば名称を返す。
 fn statutory_holiday_name(date: NaiveDate) -> Option<&'static str> {
     let year = date.year();
@@ -366,5 +382,44 @@ mod tests {
         assert!(!is_bank_business_day(ymd(2026, 1, 2)));
         assert_eq!(next_bank_business_day(ymd(2025, 12, 31)), ymd(2026, 1, 5));
         assert_eq!(next_bank_business_day(ymd(2026, 1, 2)), ymd(2026, 1, 5));
+    }
+
+    #[test]
+    fn previous_bank_business_day_shifts_weekends_holidays_and_year_end() {
+        // 平日そのまま
+        assert_eq!(
+            previous_bank_business_day(ymd(2026, 12, 25)),
+            ymd(2026, 12, 25)
+        );
+        // 2026-12-26(土)・12-27(日) -> 12/25(金)
+        assert_eq!(
+            previous_bank_business_day(ymd(2026, 12, 26)),
+            ymd(2026, 12, 25)
+        );
+        assert_eq!(
+            previous_bank_business_day(ymd(2026, 12, 27)),
+            ymd(2026, 12, 25)
+        );
+        // 2027-01-11(月・成人の日) -> 1/8(金)
+        assert_eq!(
+            previous_bank_business_day(ymd(2027, 1, 11)),
+            ymd(2027, 1, 8)
+        );
+        // 2026年のGW: 5/6(振替) -> 5/5 -> 5/4 -> 5/3 -> 5/2(土) -> 5/1(金)
+        assert_eq!(previous_bank_business_day(ymd(2026, 5, 6)), ymd(2026, 5, 1));
+        // 2026年のシルバーウィーク: 9/23(秋分の日) -> 9/22(国民の休日) -> 9/21(敬老の日) -> 9/20(日) -> 9/19(土) -> 9/18(金)
+        assert_eq!(
+            previous_bank_business_day(ymd(2026, 9, 23)),
+            ymd(2026, 9, 18)
+        );
+        // 年末年始: 2026-12-31(木) -> 12/30(水)、2027-01-03(日) -> 2026-12-30(水)
+        assert_eq!(
+            previous_bank_business_day(ymd(2026, 12, 31)),
+            ymd(2026, 12, 30)
+        );
+        assert_eq!(
+            previous_bank_business_day(ymd(2027, 1, 3)),
+            ymd(2026, 12, 30)
+        );
     }
 }

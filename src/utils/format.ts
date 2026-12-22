@@ -1,6 +1,8 @@
 import type {
+  BusinessDayShiftRule,
   CardIssuer,
   CardKind,
+  IncomeStatus,
   LoanKind,
   PaymentMethod,
   UpcomingPaymentKind,
@@ -12,9 +14,20 @@ export interface YearMonth {
   month: number;
 }
 
-/** 金額を `¥1,234` 形式に整形する。 */
+/** 金額を `¥1,234` 形式に整形する(負の値は `-¥1,234`)。 */
 export function formatYen(amount: number): string {
+  if (amount < 0) {
+    return `-¥${Math.abs(amount).toLocaleString("ja-JP")}`;
+  }
   return `¥${amount.toLocaleString("ja-JP")}`;
+}
+
+/** 収支などの符号付き金額を `+¥1,234` / `-¥1,234` / `¥0` 形式に整形する。 */
+export function formatSignedYen(amount: number): string {
+  if (amount > 0) {
+    return `+¥${amount.toLocaleString("ja-JP")}`;
+  }
+  return formatYen(amount);
 }
 
 /** 今日の日付をローカル時間の `YYYY-MM-DD` 形式で返す。 */
@@ -142,6 +155,28 @@ export function formatUpcomingPaymentKind(kind: UpcomingPaymentKind): string {
       return "ローン";
     case "INSTALLMENT":
       return "分割払い";
+  }
+}
+
+/** 収入状態の画面表示ラベル。 */
+export function formatIncomeStatus(status: IncomeStatus): string {
+  switch (status) {
+    case "PLANNED":
+      return "予定";
+    case "CONFIRMED":
+      return "確定";
+    case "DISCARDED":
+      return "取消";
+  }
+}
+
+/** 休業日の扱いルールの画面表示ラベル。 */
+export function formatShiftRule(rule: BusinessDayShiftRule): string {
+  switch (rule) {
+    case "BEFORE":
+      return "前の営業日";
+    case "AFTER":
+      return "次の営業日";
   }
 }
 

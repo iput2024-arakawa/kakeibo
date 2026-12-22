@@ -2,6 +2,8 @@
 //!
 //! Tauri に依存せず、`cargo test` 単体で検証できる構成にする。
 
+pub mod bank_csv;
+pub mod bank_import;
 pub mod billing;
 pub mod card;
 pub mod category;
@@ -9,6 +11,7 @@ pub mod db;
 pub mod error;
 pub mod expense;
 pub mod holiday;
+pub mod income;
 pub mod loan;
 pub mod payment;
 pub mod shop_name;

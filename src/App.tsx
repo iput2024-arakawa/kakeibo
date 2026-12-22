@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
-import { getAppInfo, type AppInfo } from "./api";
+import { useCallback, useEffect, useState } from "react";
+import { countPendingDeposits, getAppInfo, type AppInfo } from "./api";
 import { CardsPage } from "./pages/CardsPage";
 import { HomePage } from "./pages/HomePage";
+import { IncomesPage } from "./pages/IncomesPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TransactionsPage } from "./pages/TransactionsPage";
 import { formatErrorMessage } from "./utils/format";
@@ -38,6 +39,17 @@ export function App() {
   const [appInfoState, setAppInfoState] = useState<AppInfoState>({
     status: "loading",
   });
+  const [pendingDepositCount, setPendingDepositCount] = useState<number>(0);
+
+  const refreshPendingDepositCount = useCallback(() => {
+    countPendingDeposits()
+      .then((count) => {
+        setPendingDepositCount(count);
+      })
+      .catch(() => {
+        // ナビゲーションバッジ取得失敗時は既存表示を維持する
+      });
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -60,10 +72,25 @@ export function App() {
         }
       });
 
+    countPendingDeposits()
+      .then((count) => {
+        if (!cancelled) {
+          setPendingDepositCount(count);
+        }
+      })
+      .catch(() => {
+        // 初期取得失敗時は 0 のままにする
+      });
+
     return () => {
       cancelled = true;
     };
   }, []);
+
+  const handleSelectPage = (page: PageId) => {
+    setActivePage(page);
+    refreshPendingDepositCount();
+  };
 
   const currentNav =
     NAV_ITEMS.find((item) => item.id === activePage) ?? NAV_ITEMS[0];
@@ -78,15 +105,24 @@ export function App() {
           <ul className="nav-list">
             {NAV_ITEMS.map((item) => {
               const isActive = item.id === activePage;
+              const showBadge = item.id === "incomes" && pendingDepositCount > 0;
               return (
                 <li key={item.id}>
                   <button
                     type="button"
                     className={isActive ? "nav-button is-active" : "nav-button"}
                     aria-current={isActive ? "page" : undefined}
-                    onClick={() => setActivePage(item.id)}
+                    onClick={() => handleSelectPage(item.id)}
                   >
-                    {item.label}
+                    <span>{item.label}</span>
+                    {showBadge && (
+                      <span
+                        className="nav-badge"
+                        aria-label={`未確認の入金 ${pendingDepositCount}件`}
+                      >
+                        {pendingDepositCount}
+                      </span>
+                    )}
                   </button>
                 </li>
               );
@@ -103,15 +139,20 @@ export function App() {
         {activePage === "home" && (
           <HomePage
             appInfoState={appInfoState}
-            onNavigateTransactions={() => setActivePage("transactions")}
-            onNavigateCards={() => setActivePage("cards")}
+            onNavigateTransactions={() => handleSelectPage("transactions")}
+            onNavigateIncomes={() => handleSelectPage("incomes")}
+            onNavigateCards={() => handleSelectPage("cards")}
           />
         )}
         {activePage === "transactions" && <TransactionsPage />}
+        {activePage === "incomes" && (
+          <IncomesPage onPendingCountChange={setPendingDepositCount} />
+        )}
         {activePage === "cards" && <CardsPage />}
         {activePage === "settings" && <SettingsPage />}
         {activePage !== "home" &&
           activePage !== "transactions" &&
+          activePage !== "incomes" &&
           activePage !== "cards" &&
           activePage !== "settings" && (
             <section className="panel" aria-label="画面の状態">

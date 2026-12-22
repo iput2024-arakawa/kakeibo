@@ -1,14 +1,20 @@
 import { useEffect, useState } from "react";
 import {
+  ensurePlannedIncomes,
+  getDefaultBankAccount,
   getMonthlyExpenseTotal,
+  getMonthlyIncomeSummary,
   listUpcomingPayments,
   type AppInfo,
+  type BankAccount,
+  type MonthlyIncomeSummary,
   type UpcomingPayment,
 } from "../api";
 import {
   currentYearMonth,
   formatErrorMessage,
   formatShiftNote,
+  formatSignedYen,
   formatUpcomingPaymentKind,
   formatYearMonth,
   formatYen,
@@ -24,6 +30,16 @@ type MonthlyTotalState =
   | { status: "ready"; total: number }
   | { status: "error"; message: string };
 
+type MonthlyIncomeState =
+  | { status: "loading" }
+  | { status: "ready"; summary: MonthlyIncomeSummary }
+  | { status: "error"; message: string };
+
+type BankAccountState =
+  | { status: "loading" }
+  | { status: "ready"; account: BankAccount }
+  | { status: "error"; message: string };
+
 type UpcomingState =
   | { status: "loading" }
   | { status: "ready"; items: UpcomingPayment[] }
@@ -32,6 +48,7 @@ type UpcomingState =
 interface HomePageProps {
   appInfoState: AppInfoState;
   onNavigateTransactions: () => void;
+  onNavigateIncomes: () => void;
   onNavigateCards: () => void;
 }
 
@@ -40,10 +57,19 @@ const HOME_UPCOMING_DAYS = 30;
 export function HomePage({
   appInfoState,
   onNavigateTransactions,
+  onNavigateIncomes,
   onNavigateCards,
 }: HomePageProps) {
   const thisMonth = currentYearMonth();
-  const [totalState, setTotalState] = useState<MonthlyTotalState>({
+  const [expenseTotalState, setExpenseTotalState] = useState<MonthlyTotalState>(
+    {
+      status: "loading",
+    },
+  );
+  const [incomeState, setIncomeState] = useState<MonthlyIncomeState>({
+    status: "loading",
+  });
+  const [bankAccountState, setBankAccountState] = useState<BankAccountState>({
     status: "loading",
   });
   const [upcomingState, setUpcomingState] = useState<UpcomingState>({
@@ -52,17 +78,17 @@ export function HomePage({
 
   useEffect(() => {
     let cancelled = false;
-    setTotalState({ status: "loading" });
+    setExpenseTotalState({ status: "loading" });
 
     getMonthlyExpenseTotal(thisMonth.year, thisMonth.month)
       .then((total) => {
         if (!cancelled) {
-          setTotalState({ status: "ready", total });
+          setExpenseTotalState({ status: "ready", total });
         }
       })
       .catch((error: unknown) => {
         if (!cancelled) {
-          setTotalState({
+          setExpenseTotalState({
             status: "error",
             message: formatErrorMessage(
               error,
@@ -76,6 +102,61 @@ export function HomePage({
       cancelled = true;
     };
   }, [thisMonth.year, thisMonth.month]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setIncomeState({ status: "loading" });
+
+    ensurePlannedIncomes()
+      .then(() => getMonthlyIncomeSummary(thisMonth.year, thisMonth.month))
+      .then((summary) => {
+        if (!cancelled) {
+          setIncomeState({ status: "ready", summary });
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setIncomeState({
+            status: "error",
+            message: formatErrorMessage(
+              error,
+              "今月の収入合計の取得に失敗しました。",
+            ),
+          });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [thisMonth.year, thisMonth.month]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setBankAccountState({ status: "loading" });
+
+    getDefaultBankAccount()
+      .then((account) => {
+        if (!cancelled) {
+          setBankAccountState({ status: "ready", account });
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setBankAccountState({
+            status: "error",
+            message: formatErrorMessage(
+              error,
+              "口座残高の取得に失敗しました。",
+            ),
+          });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -109,37 +190,174 @@ export function HomePage({
       ? upcomingState.items.reduce((sum, item) => sum + item.amount, 0)
       : 0;
 
+  const monthlyIncomeCombined =
+    incomeState.status === "ready"
+      ? incomeState.summary.confirmedTotal + incomeState.summary.plannedTotal
+      : null;
+
+  const monthlyBalance =
+    monthlyIncomeCombined !== null && expenseTotalState.status === "ready"
+      ? monthlyIncomeCombined - expenseTotalState.total
+      : null;
+
   return (
     <div className="page-stack">
-      <section className="panel summary-hero" aria-label="今月の支出合計">
-        <div className="summary-hero-header">
-          <div>
-            <h2 className="panel-title">今月の支出</h2>
-            <p className="muted-text">{formatYearMonth(thisMonth)}</p>
+      <div className="home-summary-grid" aria-label="今月の収支と口座残高">
+        {/* 今月の収入 */}
+        <section className="panel summary-card" aria-label="今月の収入">
+          <div className="summary-hero-header">
+            <div>
+              <h2 className="panel-title">今月の収入</h2>
+              <p className="muted-text">{formatYearMonth(thisMonth)}</p>
+            </div>
+            <button
+              type="button"
+              className="button button-secondary button-small"
+              onClick={onNavigateIncomes}
+            >
+              収入を見る
+            </button>
           </div>
-          <button
-            type="button"
-            className="button button-secondary"
-            onClick={onNavigateTransactions}
-          >
-            明細を見る
-          </button>
-        </div>
 
-        <div className="summary-hero-value">
-          {totalState.status === "loading" && (
-            <p className="muted-text">読み込み中...</p>
-          )}
-          {totalState.status === "error" && (
-            <p className="error-text" role="alert">
-              {totalState.message}
-            </p>
-          )}
-          {totalState.status === "ready" && (
-            <p className="amount-hero">{formatYen(totalState.total)}</p>
-          )}
-        </div>
-      </section>
+          <div className="summary-hero-value">
+            {incomeState.status === "loading" && (
+              <p className="muted-text">読み込み中...</p>
+            )}
+            {incomeState.status === "error" && (
+              <p className="error-text" role="alert">
+                {incomeState.message}
+              </p>
+            )}
+            {incomeState.status === "ready" && (
+              <>
+                <p className="amount-hero-sm">
+                  {formatYen(
+                    incomeState.summary.confirmedTotal +
+                      incomeState.summary.plannedTotal,
+                  )}
+                </p>
+                <p className="summary-breakdown">
+                  確定 {formatYen(incomeState.summary.confirmedTotal)} ／ 予定{" "}
+                  {formatYen(incomeState.summary.plannedTotal)}
+                </p>
+              </>
+            )}
+          </div>
+        </section>
+
+        {/* 今月の支出 */}
+        <section className="panel summary-card" aria-label="今月の支出">
+          <div className="summary-hero-header">
+            <div>
+              <h2 className="panel-title">今月の支出</h2>
+              <p className="muted-text">{formatYearMonth(thisMonth)}</p>
+            </div>
+            <button
+              type="button"
+              className="button button-secondary button-small"
+              onClick={onNavigateTransactions}
+            >
+              明細を見る
+            </button>
+          </div>
+
+          <div className="summary-hero-value">
+            {expenseTotalState.status === "loading" && (
+              <p className="muted-text">読み込み中...</p>
+            )}
+            {expenseTotalState.status === "error" && (
+              <p className="error-text" role="alert">
+                {expenseTotalState.message}
+              </p>
+            )}
+            {expenseTotalState.status === "ready" && (
+              <p className="amount-hero-sm">
+                {formatYen(expenseTotalState.total)}
+              </p>
+            )}
+          </div>
+        </section>
+
+        {/* 今月の収支 */}
+        <section className="panel summary-card" aria-label="今月の収支">
+          <div className="summary-hero-header">
+            <div>
+              <h2 className="panel-title">今月の収支</h2>
+              <p className="muted-text">収入(確定＋予定) − 支出</p>
+            </div>
+          </div>
+
+          <div className="summary-hero-value">
+            {(incomeState.status === "loading" ||
+              expenseTotalState.status === "loading") && (
+              <p className="muted-text">読み込み中...</p>
+            )}
+            {(incomeState.status === "error" ||
+              expenseTotalState.status === "error") && (
+              <p className="error-text" role="alert">
+                収支を計算できませんでした。
+              </p>
+            )}
+            {monthlyBalance !== null && (
+              <p
+                className={
+                  monthlyBalance >= 0
+                    ? "amount-hero-sm balance-positive"
+                    : "amount-hero-sm balance-negative"
+                }
+              >
+                {formatSignedYen(monthlyBalance)}
+              </p>
+            )}
+          </div>
+        </section>
+
+        {/* 口座の残高 */}
+        <section className="panel summary-card" aria-label="口座の残高">
+          <div className="summary-hero-header">
+            <div>
+              <h2 className="panel-title">
+                口座の残高
+                {bankAccountState.status === "ready"
+                  ? `(${bankAccountState.account.name})`
+                  : ""}
+              </h2>
+              <p className="muted-text">
+                {bankAccountState.status === "ready" &&
+                bankAccountState.account.lastBalanceOn
+                  ? `${bankAccountState.account.lastBalanceOn} 時点`
+                  : "CSV取り込み後に反映"}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="button button-secondary button-small"
+              onClick={onNavigateIncomes}
+            >
+              CSV取り込み
+            </button>
+          </div>
+
+          <div className="summary-hero-value">
+            {bankAccountState.status === "loading" && (
+              <p className="muted-text">読み込み中...</p>
+            )}
+            {bankAccountState.status === "error" && (
+              <p className="error-text" role="alert">
+                {bankAccountState.message}
+              </p>
+            )}
+            {bankAccountState.status === "ready" &&
+              (bankAccountState.account.lastBalance !== null ? (
+                <p className="amount-hero-sm">
+                  {formatYen(bankAccountState.account.lastBalance)}
+                </p>
+              ) : (
+                <p className="muted-text">未取り込み</p>
+              ))}
+          </div>
+        </section>
+      </div>
 
       <section className="panel" aria-label="今後30日の支払い予定">
         <div className="panel-header-row">

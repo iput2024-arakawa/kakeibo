@@ -2,6 +2,14 @@
 //!
 //! 各コマンドは引数・戻り値の変換と `kakeibo-core` への委譲だけを行う。
 
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
+use kakeibo_core::bank_import::{
+    self, BankAccount, BankCsvPreview, BankImportResult, PendingDeposit,
+    ResolveDepositAsIncomeInput, MAX_BANK_CSV_BYTES,
+};
 use kakeibo_core::billing::{BillingCycle, YearMonth};
 use kakeibo_core::card::{
     self, Card, CardIssuer, CardKind, CardPreset, CreateCardInput, UpdateCardInput,
@@ -12,6 +20,11 @@ use kakeibo_core::category::{
 use kakeibo_core::expense::{
     self, CreateManualExpenseInput, Expense, MonthlyExpenses, PaymentMethod, TransactionSource,
     TransactionStatus, UpdateManualExpenseInput,
+};
+use kakeibo_core::income::{
+    self, BusinessDayShiftRule, CreateManualIncomeInput, CreateRecurringIncomeInput, Income,
+    IncomeSource, IncomeStatus, MonthlyIncomeSummary, MonthlyIncomes, RecurringIncome,
+    UpdateIncomeInput, UpdateRecurringIncomeInput,
 };
 use kakeibo_core::loan::{
     self, CreateLoanInput, Loan, LoanKind, LoanWithProgress, UpdateLoanInput,
@@ -950,4 +963,637 @@ pub async fn set_loan_active(
         .await
         .map_err(|err| err.user_message())?;
     Ok(LoanDto::from(updated))
+}
+
+/// 画面に返す収入明細。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncomeDto {
+    pub id: i64,
+    pub received_on: String,
+    pub amount: i64,
+    pub source_name: String,
+    pub category_id: i64,
+    pub category_name: String,
+    pub category_color: String,
+    pub status: IncomeStatus,
+    pub source: IncomeSource,
+    pub recurring_income_id: Option<i64>,
+    pub bank_transaction_id: Option<i64>,
+    pub memo: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub discarded_at: Option<String>,
+}
+
+impl From<Income> for IncomeDto {
+    fn from(value: Income) -> Self {
+        Self {
+            id: value.id,
+            received_on: format_date(value.received_on),
+            amount: value.amount,
+            source_name: value.source_name,
+            category_id: value.category_id,
+            category_name: value.category_name,
+            category_color: value.category_color,
+            status: value.status,
+            source: value.source,
+            recurring_income_id: value.recurring_income_id,
+            bank_transaction_id: value.bank_transaction_id,
+            memo: value.memo,
+            created_at: format_datetime(value.created_at),
+            updated_at: format_datetime(value.updated_at),
+            discarded_at: value.discarded_at.map(format_datetime),
+        }
+    }
+}
+
+/// 月次収入一覧と集計の戻り値。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonthlyIncomesDto {
+    pub year: i32,
+    pub month: u32,
+    pub confirmed_total: i64,
+    pub planned_total: i64,
+    pub items: Vec<IncomeDto>,
+}
+
+impl From<MonthlyIncomes> for MonthlyIncomesDto {
+    fn from(value: MonthlyIncomes) -> Self {
+        Self {
+            year: value.year,
+            month: value.month,
+            confirmed_total: value.confirmed_total,
+            planned_total: value.planned_total,
+            items: value.items.into_iter().map(IncomeDto::from).collect(),
+        }
+    }
+}
+
+/// 月次収入集計(ホーム画面用)。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonthlyIncomeSummaryDto {
+    pub year: i32,
+    pub month: u32,
+    pub confirmed_total: i64,
+    pub planned_total: i64,
+}
+
+impl From<MonthlyIncomeSummary> for MonthlyIncomeSummaryDto {
+    fn from(value: MonthlyIncomeSummary) -> Self {
+        Self {
+            year: value.year,
+            month: value.month,
+            confirmed_total: value.confirmed_total,
+            planned_total: value.planned_total,
+        }
+    }
+}
+
+/// 手入力収入追加コマンドの引数。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateManualIncomeArgs {
+    pub received_on: String,
+    pub amount: i64,
+    pub source_name: String,
+    pub category_id: i64,
+    pub memo: Option<String>,
+}
+
+/// 収入編集コマンドの引数。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateIncomeArgs {
+    pub id: i64,
+    pub received_on: String,
+    pub amount: i64,
+    pub source_name: String,
+    pub category_id: i64,
+    pub memo: Option<String>,
+}
+
+/// 画面に返す定期収入設定。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecurringIncomeDto {
+    pub id: i64,
+    pub name: String,
+    pub amount: i64,
+    pub day_of_month: u32,
+    pub category_id: i64,
+    pub category_name: String,
+    pub category_color: String,
+    pub match_keyword: Option<String>,
+    pub shift_rule: BusinessDayShiftRule,
+    pub is_active: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<RecurringIncome> for RecurringIncomeDto {
+    fn from(value: RecurringIncome) -> Self {
+        Self {
+            id: value.id,
+            name: value.name,
+            amount: value.amount,
+            day_of_month: value.day_of_month,
+            category_id: value.category_id,
+            category_name: value.category_name,
+            category_color: value.category_color,
+            match_keyword: value.match_keyword,
+            shift_rule: value.shift_rule,
+            is_active: value.is_active,
+            created_at: format_datetime(value.created_at),
+            updated_at: format_datetime(value.updated_at),
+        }
+    }
+}
+
+/// 定期収入追加コマンドの引数。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateRecurringIncomeArgs {
+    pub name: String,
+    pub amount: i64,
+    pub day_of_month: u32,
+    pub category_id: i64,
+    pub match_keyword: Option<String>,
+    pub shift_rule: String,
+}
+
+/// 定期収入編集コマンドの引数。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateRecurringIncomeArgs {
+    pub id: i64,
+    pub name: String,
+    pub amount: i64,
+    pub day_of_month: u32,
+    pub category_id: i64,
+    pub match_keyword: Option<String>,
+    pub shift_rule: String,
+}
+
+/// 画面に返す銀行口座情報。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BankAccountDto {
+    pub id: i64,
+    pub name: String,
+    pub last_balance: Option<i64>,
+    pub last_balance_on: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<BankAccount> for BankAccountDto {
+    fn from(value: BankAccount) -> Self {
+        Self {
+            id: value.id,
+            name: value.name,
+            last_balance: value.last_balance,
+            last_balance_on: value.last_balance_on.map(format_date),
+            created_at: format_datetime(value.created_at),
+            updated_at: format_datetime(value.updated_at),
+        }
+    }
+}
+
+/// CSV プレビューの戻り値。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BankCsvPreviewDto {
+    pub file_name: String,
+    pub total_row_count: usize,
+    pub new_row_count: usize,
+    pub duplicate_row_count: usize,
+    pub period_start: Option<String>,
+    pub period_end: Option<String>,
+    pub deposit_count: usize,
+    pub deposit_total: i64,
+    pub withdrawal_count: usize,
+    pub withdrawal_total: i64,
+    pub has_balance_column: bool,
+    pub latest_balance: Option<i64>,
+    pub latest_balance_on: Option<String>,
+}
+
+impl From<BankCsvPreview> for BankCsvPreviewDto {
+    fn from(value: BankCsvPreview) -> Self {
+        Self {
+            file_name: value.file_name,
+            total_row_count: value.total_row_count,
+            new_row_count: value.new_row_count,
+            duplicate_row_count: value.duplicate_row_count,
+            period_start: value.period_start.map(format_date),
+            period_end: value.period_end.map(format_date),
+            deposit_count: value.deposit_count,
+            deposit_total: value.deposit_total,
+            withdrawal_count: value.withdrawal_count,
+            withdrawal_total: value.withdrawal_total,
+            has_balance_column: value.has_balance_column,
+            latest_balance: value.latest_balance,
+            latest_balance_on: value.latest_balance_on.map(format_date),
+        }
+    }
+}
+
+/// CSV 本取り込み結果の戻り値。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BankImportResultDto {
+    pub import_id: i64,
+    pub inserted_row_count: usize,
+    pub skipped_row_count: usize,
+    pub matched_planned_count: usize,
+    pub rule_income_count: usize,
+    pub rule_ignored_count: usize,
+    pub confirmed_income_count: usize,
+    pub pending_deposit_count: usize,
+    pub updated_balance: Option<i64>,
+    pub updated_balance_on: Option<String>,
+}
+
+impl From<BankImportResult> for BankImportResultDto {
+    fn from(value: BankImportResult) -> Self {
+        Self {
+            import_id: value.import_id,
+            inserted_row_count: value.inserted_row_count,
+            skipped_row_count: value.skipped_row_count,
+            matched_planned_count: value.matched_planned_count,
+            rule_income_count: value.rule_income_count,
+            rule_ignored_count: value.rule_ignored_count,
+            confirmed_income_count: value.confirmed_income_count,
+            pending_deposit_count: value.pending_deposit_count,
+            updated_balance: value.updated_balance,
+            updated_balance_on: value.updated_balance_on.map(format_date),
+        }
+    }
+}
+
+/// 未確認の入金明細。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingDepositDto {
+    pub id: i64,
+    pub bank_account_id: i64,
+    pub bank_account_name: String,
+    pub transacted_on: String,
+    pub amount: i64,
+    pub description: String,
+    pub description_normalized: String,
+    pub balance: Option<i64>,
+}
+
+impl From<PendingDeposit> for PendingDepositDto {
+    fn from(value: PendingDeposit) -> Self {
+        Self {
+            id: value.id,
+            bank_account_id: value.bank_account_id,
+            bank_account_name: value.bank_account_name,
+            transacted_on: format_date(value.transacted_on),
+            amount: value.amount,
+            description: value.description,
+            description_normalized: value.description_normalized,
+            balance: value.balance,
+        }
+    }
+}
+
+/// 未確認入金を収入にするコマンドの引数。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveDepositAsIncomeArgs {
+    pub bank_transaction_id: i64,
+    pub category_id: i64,
+    pub source_name: Option<String>,
+    pub memo: Option<String>,
+    pub save_rule: bool,
+}
+
+/// 未確認入金を「収入ではない」にするコマンドの引数。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveDepositAsIgnoredArgs {
+    pub bank_transaction_id: i64,
+    pub save_rule: bool,
+}
+
+/// 指定パスの CSV ファイルを 10MB 上限付きで読み込む。
+fn read_bank_csv_file(file_path: &str) -> Result<(String, Vec<u8>), String> {
+    let trimmed = file_path.trim();
+    if trimmed.is_empty() {
+        return Err("ファイルが選択されていません。".to_string());
+    }
+
+    let path = Path::new(trimmed);
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "ファイル名を取得できませんでした。".to_string())?;
+
+    let file =
+        File::open(path).map_err(|_| "選択された CSV ファイルを開けませんでした。".to_string())?;
+
+    let metadata = file
+        .metadata()
+        .map_err(|_| "選択された CSV ファイルの情報を取得できませんでした。".to_string())?;
+    if !metadata.is_file() {
+        return Err("CSV ファイルを選択してください。".to_string());
+    }
+    if metadata.len() > MAX_BANK_CSV_BYTES as u64 {
+        return Err("ファイルサイズが上限(10MB)を超えています。".to_string());
+    }
+
+    let mut buffer = Vec::new();
+    let limit = (MAX_BANK_CSV_BYTES as u64) + 1;
+    file.take(limit)
+        .read_to_end(&mut buffer)
+        .map_err(|_| "選択された CSV ファイルを読み込めませんでした。".to_string())?;
+
+    if buffer.len() > MAX_BANK_CSV_BYTES {
+        return Err("ファイルサイズが上限(10MB)を超えています。".to_string());
+    }
+
+    Ok((file_name, buffer))
+}
+
+/// 今月と来月の定期収入の予定を生成し、作成件数を返す。
+#[tauri::command]
+pub async fn ensure_planned_incomes(
+    state: State<'_, AppState>,
+    as_of: Option<String>,
+) -> Result<usize, String> {
+    let base_date = resolve_as_of_date(as_of.as_deref()).map_err(|err| err.user_message())?;
+    income::ensure_planned_incomes_for_current_and_next_month(&state.pool, base_date)
+        .await
+        .map_err(|err| err.user_message())
+}
+
+/// 指定した月の収入一覧と確定・予定合計を取得する。
+#[tauri::command]
+pub async fn list_monthly_incomes(
+    state: State<'_, AppState>,
+    year: i32,
+    month: u32,
+) -> Result<MonthlyIncomesDto, String> {
+    let monthly = income::list_monthly_incomes(&state.pool, year, month)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(MonthlyIncomesDto::from(monthly))
+}
+
+/// 指定した月の収入集計(確定・予定合計)を取得する。
+#[tauri::command]
+pub async fn monthly_income_summary(
+    state: State<'_, AppState>,
+    year: i32,
+    month: u32,
+) -> Result<MonthlyIncomeSummaryDto, String> {
+    let summary = income::monthly_income_summary(&state.pool, year, month)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(MonthlyIncomeSummaryDto::from(summary))
+}
+
+/// 手入力の収入を追加する。
+#[tauri::command]
+pub async fn create_manual_income(
+    state: State<'_, AppState>,
+    input: CreateManualIncomeArgs,
+) -> Result<IncomeDto, String> {
+    let received_on = parse_date_input(&input.received_on).map_err(|err| err.user_message())?;
+    let created = income::create_manual_income(
+        &state.pool,
+        CreateManualIncomeInput {
+            received_on,
+            amount: input.amount,
+            source_name: input.source_name,
+            category_id: input.category_id,
+            memo: input.memo,
+        },
+    )
+    .await
+    .map_err(|err| err.user_message())?;
+    Ok(IncomeDto::from(created))
+}
+
+/// 収入明細を更新する。
+#[tauri::command]
+pub async fn update_income(
+    state: State<'_, AppState>,
+    input: UpdateIncomeArgs,
+) -> Result<IncomeDto, String> {
+    let received_on = parse_date_input(&input.received_on).map_err(|err| err.user_message())?;
+    let updated = income::update_income(
+        &state.pool,
+        UpdateIncomeInput {
+            id: input.id,
+            received_on,
+            amount: input.amount,
+            source_name: input.source_name,
+            category_id: input.category_id,
+            memo: input.memo,
+        },
+    )
+    .await
+    .map_err(|err| err.user_message())?;
+    Ok(IncomeDto::from(updated))
+}
+
+/// 収入明細を取り消す(論理削除)。
+#[tauri::command]
+pub async fn discard_income(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    income::discard_income(&state.pool, id)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(())
+}
+
+/// 定期収入一覧を取得する。
+#[tauri::command]
+pub async fn list_recurring_incomes(
+    state: State<'_, AppState>,
+    include_inactive: Option<bool>,
+) -> Result<Vec<RecurringIncomeDto>, String> {
+    let items = income::list_recurring_incomes(&state.pool, include_inactive.unwrap_or(false))
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(items.into_iter().map(RecurringIncomeDto::from).collect())
+}
+
+/// 定期収入を追加する。
+#[tauri::command]
+pub async fn create_recurring_income(
+    state: State<'_, AppState>,
+    input: CreateRecurringIncomeArgs,
+) -> Result<RecurringIncomeDto, String> {
+    let shift_rule =
+        BusinessDayShiftRule::parse_input(&input.shift_rule).map_err(|err| err.user_message())?;
+    let created = income::create_recurring_income(
+        &state.pool,
+        CreateRecurringIncomeInput {
+            name: input.name,
+            amount: input.amount,
+            day_of_month: input.day_of_month,
+            category_id: input.category_id,
+            match_keyword: input.match_keyword,
+            shift_rule,
+        },
+    )
+    .await
+    .map_err(|err| err.user_message())?;
+    Ok(RecurringIncomeDto::from(created))
+}
+
+/// 定期収入を更新する。
+#[tauri::command]
+pub async fn update_recurring_income(
+    state: State<'_, AppState>,
+    input: UpdateRecurringIncomeArgs,
+) -> Result<RecurringIncomeDto, String> {
+    let shift_rule =
+        BusinessDayShiftRule::parse_input(&input.shift_rule).map_err(|err| err.user_message())?;
+    let updated = income::update_recurring_income(
+        &state.pool,
+        UpdateRecurringIncomeInput {
+            id: input.id,
+            name: input.name,
+            amount: input.amount,
+            day_of_month: input.day_of_month,
+            category_id: input.category_id,
+            match_keyword: input.match_keyword,
+            shift_rule,
+        },
+    )
+    .await
+    .map_err(|err| err.user_message())?;
+    Ok(RecurringIncomeDto::from(updated))
+}
+
+/// 定期収入の有効/無効を切り替える。
+#[tauri::command]
+pub async fn set_recurring_income_active(
+    state: State<'_, AppState>,
+    id: i64,
+    is_active: bool,
+) -> Result<RecurringIncomeDto, String> {
+    let updated = income::set_recurring_income_active(&state.pool, id, is_active)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(RecurringIncomeDto::from(updated))
+}
+
+/// 既定の銀行口座(ゆうちょ銀行)を取得する。
+#[tauri::command]
+pub async fn get_default_bank_account(
+    state: State<'_, AppState>,
+) -> Result<BankAccountDto, String> {
+    let account = bank_import::get_default_bank_account(&state.pool)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(BankAccountDto::from(account))
+}
+
+/// 銀行 CSV を仮読み込み(プレビュー)する。
+#[tauri::command]
+pub async fn preview_bank_csv(
+    state: State<'_, AppState>,
+    file_path: String,
+    bank_account_id: Option<i64>,
+) -> Result<BankCsvPreviewDto, String> {
+    let (file_name, bytes) = read_bank_csv_file(&file_path)?;
+    let account_id = match bank_account_id {
+        Some(id) => id,
+        None => {
+            bank_import::get_default_bank_account(&state.pool)
+                .await
+                .map_err(|err| err.user_message())?
+                .id
+        }
+    };
+    let preview = bank_import::preview_bank_csv(&state.pool, account_id, &file_name, &bytes)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(BankCsvPreviewDto::from(preview))
+}
+
+/// 銀行 CSV を取り込む。
+#[tauri::command]
+pub async fn import_bank_csv(
+    state: State<'_, AppState>,
+    file_path: String,
+    bank_account_id: Option<i64>,
+) -> Result<BankImportResultDto, String> {
+    let (file_name, bytes) = read_bank_csv_file(&file_path)?;
+    let account_id = match bank_account_id {
+        Some(id) => id,
+        None => {
+            bank_import::get_default_bank_account(&state.pool)
+                .await
+                .map_err(|err| err.user_message())?
+                .id
+        }
+    };
+    let result = bank_import::import_bank_csv(&state.pool, account_id, &file_name, &bytes)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(BankImportResultDto::from(result))
+}
+
+/// 未確認の入金一覧を取得する。
+#[tauri::command]
+pub async fn list_pending_deposits(
+    state: State<'_, AppState>,
+    bank_account_id: Option<i64>,
+) -> Result<Vec<PendingDepositDto>, String> {
+    let items = bank_import::list_pending_deposits(&state.pool, bank_account_id)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(items.into_iter().map(PendingDepositDto::from).collect())
+}
+
+/// 未確認の入金件数を取得する。
+#[tauri::command]
+pub async fn count_pending_deposits(state: State<'_, AppState>) -> Result<i64, String> {
+    bank_import::count_pending_deposits(&state.pool)
+        .await
+        .map_err(|err| err.user_message())
+}
+
+/// 未確認の入金を「収入にする」。
+#[tauri::command]
+pub async fn resolve_deposit_as_income(
+    state: State<'_, AppState>,
+    input: ResolveDepositAsIncomeArgs,
+) -> Result<IncomeDto, String> {
+    let created = bank_import::resolve_deposit_as_income(
+        &state.pool,
+        ResolveDepositAsIncomeInput {
+            bank_transaction_id: input.bank_transaction_id,
+            category_id: input.category_id,
+            source_name: input.source_name,
+            memo: input.memo,
+            save_rule: input.save_rule,
+        },
+    )
+    .await
+    .map_err(|err| err.user_message())?;
+    Ok(IncomeDto::from(created))
+}
+
+/// 未確認の入金を「収入ではない」にする。
+#[tauri::command]
+pub async fn resolve_deposit_as_ignored(
+    state: State<'_, AppState>,
+    input: ResolveDepositAsIgnoredArgs,
+) -> Result<(), String> {
+    bank_import::resolve_deposit_as_ignored(&state.pool, input.bank_transaction_id, input.save_rule)
+        .await
+        .map_err(|err| err.user_message())
 }

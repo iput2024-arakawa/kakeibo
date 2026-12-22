@@ -143,6 +143,10 @@ body {
 
 .nav-button {
   width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   text-align: left;
   padding: 9px 12px;
   border: none;
@@ -155,6 +159,21 @@ body {
   transition:
     background-color 0.15s ease,
     color 0.15s ease;
+}
+
+.nav-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background-color: var(--text-warning);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .nav-button:hover {
@@ -1078,4 +1097,135 @@ body {
 .loan-progress-bar::-moz-progress-bar {
   background-color: var(--accent);
   border-radius: 999px;
+}
+
+/* ホーム画面の収支・口座残高カード */
+.home-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.summary-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.amount-hero-sm {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.summary-breakdown {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.balance-positive {
+  color: var(--text-accent);
+}
+
+.balance-negative {
+  color: var(--text-error);
+}
+
+/* 収入画面: 予定行の薄表示・CSVプレビュー・未確認入金 */
+.income-row-planned {
+  color: var(--text-secondary);
+  background-color: var(--bg-subtle);
+}
+
+.income-row-planned td {
+  opacity: 0.78;
+}
+
+.csv-result-box {
+  padding: 16px 18px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-strong);
+}
+
+.csv-result-done {
+  background-color: var(--bg-info-subtle);
+  border-color: var(--border-subtle);
+}
+
+.pending-panel {
+  border-color: var(--border-warning);
+}
+
+.pending-deposit-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pending-deposit-item {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  background-color: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pending-deposit-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pending-deposit-main {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pending-deposit-desc {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.pending-deposit-amount {
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-accent);
+}
+
+.pending-deposit-controls {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pending-deposit-action-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pending-category-select {
+  width: auto;
+  min-width: 140px;
+  padding: 4px 10px;
+  font-size: 13px;
 }
