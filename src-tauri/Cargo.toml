@@ -1,0 +1,19 @@
+[package]
+name = "kakeibo"
+version.workspace = true
+edition.workspace = true
+description = "個人用の家計簿デスクトップアプリ"
+
+[lib]
+name = "kakeibo_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+kakeibo-core = { path = "../crates/kakeibo-core" }
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tauri = { version = "2", features = [] }
