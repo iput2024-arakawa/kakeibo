@@ -169,6 +169,7 @@ pub struct Expense {
     pub status: TransactionStatus,
     pub review_reason: Option<ReviewReason>,
     pub card_csv_import_id: Option<i64>,
+    pub email_message_id: Option<i64>,
     pub memo: Option<String>,
     pub created_at: DateTime<FixedOffset>,
     pub updated_at: DateTime<FixedOffset>,
@@ -226,6 +227,7 @@ struct ExpenseRow {
     status: String,
     review_reason: Option<String>,
     card_csv_import_id: Option<i64>,
+    email_message_id: Option<i64>,
     memo: Option<String>,
     created_at: String,
     updated_at: String,
@@ -260,6 +262,7 @@ impl TryFrom<ExpenseRow> for Expense {
             status: TransactionStatus::parse_db(&row.status)?,
             review_reason,
             card_csv_import_id: row.card_csv_import_id,
+            email_message_id: row.email_message_id,
             memo: row.memo,
             created_at: parse_datetime_db(&row.created_at)?,
             updated_at: parse_datetime_db(&row.updated_at)?,
@@ -397,7 +400,7 @@ const SELECT_EXPENSE_COLUMNS: &str = "SELECT \
     t.id, t.used_on, t.amount, t.shop_name, t.shop_name_normalized, \
     t.category_id, c.name AS category_name, c.color AS category_color, \
     t.payment_method, t.card_id, card.name AS card_name, t.source, t.status, \
-    t.review_reason, t.card_csv_import_id, t.memo, \
+    t.review_reason, t.card_csv_import_id, t.email_message_id, t.memo, \
     t.created_at, t.updated_at, t.discarded_at \
 FROM transactions t \
 INNER JOIN categories c ON c.id = t.category_id \

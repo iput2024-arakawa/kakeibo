@@ -146,6 +146,45 @@ DB に依存しない純粋関数(`crates/kakeibo-core/src/matching.rs`)で突�
 - 監視開始時にフォルダを1回スキャンするが、処理済みハッシュを `watched_files` テーブルに記録して二重処理を防ぐ。
 - 読み込んだファイルは「ヘッダー付きカードCSV → ゆうちょ銀行CSV → ヘッダーなしVpass CSV」の順で判定し、該当すれば取り込み待ち(`PENDING`)に登録して画面へ通知イベント(`csv-detected`)を送る。どちらでもなければ `watched_files` に `UNSUPPORTED` として記録し何もしない。ファイルの中身はログに出さない。
 
+## Gmail 連携と利用通知メールの取り込み
+
+### Gmail 連携の流れ
+
+1. 利用者が Google Cloud Console でデスクトップアプリ用 OAuth クライアント ID を作成し、設定画面でクライアント ID(`app_settings`)とクライアントシークレット(macOS キーチェーン)を保存する。
+2. 「Google に接続」を押すと、Rust 側で PKCE(`S256`)の `code_verifier` / `code_challenge` と `state` を生成し、`127.0.0.1:<空きポート>` の一時ループバックサーバーを起動したうえで、Rust 側から `tauri-plugin-opener` でブラウザを開く。
+3. Google で同意すると `http://127.0.0.1:<ポート>/callback` に認可コードが返る。`state` を定数時間で検証し、1 回コールバックを受け取ったらリスナーを即座に閉じる(5 分以内に完了しなければタイムアウトして中止)。認可コードをトークンエンドポイントで交換し、アクセストークンとリフレッシュトークンを macOS キーチェーンに保存する。
+4. 取り込みは「今すぐ取り込む」およびアプリ起動中(接続済みの間)の 30 分ごとの定期タスクで行う(排他制御により同時実行を防ぐ)。
+   - `users.messages.list` で会社ごとの送信元ドメインを `OR` でまとめ、`after:` に取り込み開始日(既定は今日の 30 日前)または前回取り込み日の前日の新しい方を入れてページング取得する。
+   - 古い順に処理し、`email_messages` で既に `IMPORTED` / `IGNORED` のメッセージ ID は本文取得をスキップする。
+   - 未処理メールを `users.messages.get?format=full` で取得し、`text/plain` 優先(なければ `text/html` のタグ除去)で本文を取り出して解析する。
+   - 有効カードが 0 枚なら `NO_CARD`、1 枚ならそのカード、複数枚なら本文の下 4 桁で特定し、特定できなければ最初の 1 枚にして `failure_reason` に「カードを特定できませんでした」を残す。
+   - 二重取り込み防止: `gmail_message_id` の一意性に加え、同じカード・同じ利用日時・同じ金額の別メール由来明細がすでにあれば作らない(再送メール対策)。
+   - CSV が先に取り込み済みだった場合は新しい暫定行を作らず、機能 4 の `matching` の規則(同じカード・同日・同額・店名の近さ)で対応する既存 CSV 行に `email_message_id` を記録する(`CSV_ONLY` 要確認なら `CONFIRMED` にする)。
+   - それ以外は `source = EMAIL`・`status = PROVISIONAL`・`payment_method = CARD`・カテゴリ「その他」で明細を作成し、カードの `email_tracking_since` が `NULL` ならそのメールの利用日を入れる。
+   - 取り込み完了時に `email-synced` イベントを画面へ送り、明細や要確認件数を更新する。
+5. 「切断」を押すと、キーチェーンからトークンを削除し、Google の失効エンドポイント(`https://oauth2.googleapis.com/revoke`)にも失効を依頼する。
+
+### 安全の決まり(Gmail 連携)
+
+- 要求する権限は読み取り専用(`https://www.googleapis.com/auth/gmail.readonly`)のみとし、送信・削除は一切できない。
+- ブラウザ起動は Rust 側でのみ行い、`https://accounts.google.com/` で始まる正当な URL のみを許可する。画面側(フロントエンド)には `opener` の権限(capabilities)を与えない。
+- OAuth クライアントシークレット・アクセストークン・リフレッシュトークンは `keyring` クレート経由で macOS キーチェーンにのみ保存し、SQLite やファイルには平文で書かない。保存後のシークレットは画面にも返さない。
+- メール本文は DB に保存しない(`email_messages` に残すのはメッセージ ID・受信日時・送信元・件名・処理結果・本文を含めない短い理由のみ)。ログやエラーにも本文・金額・店名を出さない。
+
+### 各社利用通知メールの想定(実物未確認)
+
+楽天カード・Amazon Mastercard(三井住友カード Vpass)・JCB・ペイディの利用通知メールは、**いずれも実物の送信元・件名・本文の書き方をまだ確認していない**。実物確認後に会社単位で直せるよう、`crates/kakeibo-core/src/email_parse.rs` で `CardEmailParser` トレイトにより会社ごとの実装を分離し、送信元ドメイン・件名キーワード・項目名候補を会社ごとの仕様定数(`EmailParserSpec`)に集約している。
+
+- `From` ヘッダーは表示名ではなく実際のメールアドレスのドメインで判定し、なりすましを防ぐ。
+- 1 通に複数の利用が載るケースに対応するため `parse` は `Vec<ParsedEmailUsage>` を返し、一部でも項目が欠けた場合は全体を解析失敗にする。
+- 本文の項目は「項目名 + 区切り(`:` / `：` / 空白 / 改行 / `】`) + 値」を正規表現で読み、全角数字・カンマ・「円」・`YYYY/MM/DD`・`YYYY年M月D日`・時刻つきを扱う。
+- 会社ごとの想定候補:
+  - **楽天カード**: 送信元 `mail.rakuten-card.co.jp` / `rakuten-card.co.jp`、件名「カード利用のお知らせ」「利用のお知らせ」(「速報」は無視)、本文「利用日(時)」「利用先」「利用金額」。
+  - **Amazon Mastercard(三井住友カード Vpass)**: 送信元 `contact.vpass.ne.jp` / `vpass.ne.jp`、件名「ご利用のお知らせ」「利用のお知らせ」、本文「ご利用日時」「ご利用先」「ご利用金額」。
+  - **JCB**: 送信元 `qa.jcb.co.jp` / `jcb.co.jp`、件名「カードご利用のお知らせ」「ご利用のお知らせ」、本文「ご利用日時」「ご利用先」「ご利用金額」。
+  - **ペイディ**: 送信元 `paidy.com`、件名「ご利用」「お支払い」、本文「ご利用日」「ご利用店舗」「ご利用金額」。
+- 読めなかったメールは `email_messages` に `status = 'FAILED'` で記録し(本文は保存しない)、設定画面に件数・受信日時・件名・送信元・理由の一覧を表示して修正の手がかりにする。
+
 ## 設計上の判断
 
 | 判断 | 理由 |
@@ -171,3 +210,6 @@ DB に依存しない純粋関数(`crates/kakeibo-core/src/matching.rs`)で突�
 | フォルダ監視でのCSV判別順を「ヘッダー付きカードCSV → ゆうちょ銀行CSV → ヘッダーなしVpass CSV」にする | ヘッダーなし形式の推定がゆうちょ銀行CSVを誤判定するのを防ぐため |
 | 取り込み待ちを `CANCELLED` にしたカード/銀行CSVは、監視からは再登録しないが手動選択なら再登録できるようにする | `file_hash` の一意性を保ちつつ、誤って取り消したファイルを後から手動でやり直せるようにするため |
 | フォルダ選択と監視通知は既存の `dialog:allow-open` と `core:default` のみで実現し、capabilities を増やさない | `open({ directory: true })` と `core:event:default` が既存権限で動作するため、最小権限の原則を維持するため |
+| OAuth のブラウザ起動は `tauri-plugin-opener` を Rust 側からのみ呼び、`capabilities/default.json` には `opener` 権限を足さない | 画面側から任意 URL を開けるようにせず、Rust 側で `https://accounts.google.com/` 始まりの URL に厳格に限定するため |
+| `transactions` に `email_message_id` と併せて `used_at`(利用日時・NULL 可)を追加する | 再送メール対策で「同じカード・同じ利用日時・同じ金額」の重複を正確に判定しつつ、同日に別時刻で行われた同額の正規利用を誤って除外しないようにするため |
+| `email_messages` が `FAILED` / `NO_CARD` のメッセージは次回同期で再試行可能とする | カード登録前やパーサー調整前に取り込めなかったメールを、設定修正後の再同期で自動的に取り込めるようにするため |

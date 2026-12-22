@@ -1390,3 +1390,96 @@ body {
   font-variant-numeric: tabular-nums;
   color: var(--text-primary);
 }
+
+/* 機能5: Gmail 連携・メール由来マーク */
+.status-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.email-source-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-info-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-accent);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.gmail-guide {
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.gmail-guide-summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.gmail-guide-steps {
+  margin: 10px 0 2px;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.gmail-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.gmail-form {
+  margin-bottom: 0;
+}
+
+.gmail-confirm {
+  margin-top: 12px;
+}
+
+.gmail-sync-box {
+  padding: 16px 18px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.gmail-sync-start-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.gmail-sync-date-field {
+  min-width: 220px;
+  flex: 1;
+}
+
+.gmail-last-sync {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gmail-failed-section {
+  padding-top: 4px;
+}

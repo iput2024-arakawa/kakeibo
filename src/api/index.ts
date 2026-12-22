@@ -48,6 +48,22 @@ export {
   type UpdateCategoryInput,
 } from "./categories";
 export {
+  connectGmail,
+  disconnectGmail,
+  getGmailStatus,
+  getGmailSyncState,
+  listFailedEmailMessages,
+  saveGmailCredentials,
+  syncGmailNow,
+  updateGmailSyncStartOn,
+  type EmailSyncedPayload,
+  type EmailSyncRunResult,
+  type EmailSyncState,
+  type FailedEmailMessage,
+  type GmailConnectionState,
+  type GmailStatus,
+} from "./email";
+export {
   confirmReviewExpense,
   countNeedsReviewExpenses,
   createManualExpense,

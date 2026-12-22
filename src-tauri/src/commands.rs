@@ -18,6 +18,7 @@ use kakeibo_core::card_import::{self, CardCsvCommitResult, CardCsvFoundBy, Pendi
 use kakeibo_core::category::{
     self, Category, CategoryKind, CreateCategoryInput, UpdateCategoryInput,
 };
+use kakeibo_core::email_import::{self, EmailSyncState, EmailSyncSummary, FailedEmailMessage};
 use kakeibo_core::expense::{
     self, CreateManualExpenseInput, Expense, MonthlyExpenses, PaymentMethod, ReviewReason,
     TransactionSource, TransactionStatus, UpdateManualExpenseInput,
@@ -39,6 +40,7 @@ use kakeibo_core::watch;
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
 
+use crate::gmail::GmailStatus;
 use crate::AppState;
 
 /// 画面に返すアプリの基本情報。
@@ -115,6 +117,7 @@ pub struct ExpenseDto {
     pub status: TransactionStatus,
     pub review_reason: Option<ReviewReason>,
     pub card_csv_import_id: Option<i64>,
+    pub email_message_id: Option<i64>,
     pub memo: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -139,6 +142,7 @@ impl From<Expense> for ExpenseDto {
             status: value.status,
             review_reason: value.review_reason,
             card_csv_import_id: value.card_csv_import_id,
+            email_message_id: value.email_message_id,
             memo: value.memo,
             created_at: format_datetime(value.created_at),
             updated_at: format_datetime(value.updated_at),
@@ -1925,4 +1929,166 @@ pub async fn update_watch_settings(
         default_folder_candidate: default_download_folder(&app),
         is_running,
     })
+}
+
+/// Gmail 同期状態 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailSyncStateDto {
+    pub last_synced_at: Option<String>,
+    pub sync_start_on: String,
+    pub last_error: Option<String>,
+    pub last_imported_count: usize,
+    pub last_ignored_count: usize,
+    pub last_failed_count: usize,
+    pub last_no_card_count: usize,
+    pub last_transaction_count: usize,
+}
+
+impl From<EmailSyncState> for EmailSyncStateDto {
+    fn from(value: EmailSyncState) -> Self {
+        Self {
+            last_synced_at: value.last_synced_at.map(format_datetime),
+            sync_start_on: format_date(value.sync_start_on),
+            last_error: value.last_error,
+            last_imported_count: value.last_imported_count,
+            last_ignored_count: value.last_ignored_count,
+            last_failed_count: value.last_failed_count,
+            last_no_card_count: value.last_no_card_count,
+            last_transaction_count: value.last_transaction_count,
+        }
+    }
+}
+
+/// Gmail 即時取り込み実行結果 DTO。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailSyncRunResultDto {
+    pub checked_count: usize,
+    pub imported_count: usize,
+    pub ignored_count: usize,
+    pub failed_count: usize,
+    pub no_card_count: usize,
+    pub transaction_count: usize,
+    pub sync_state: EmailSyncStateDto,
+}
+
+impl EmailSyncRunResultDto {
+    fn from_parts(summary: EmailSyncSummary, state: EmailSyncState) -> Self {
+        Self {
+            checked_count: summary.checked_count,
+            imported_count: summary.imported_count,
+            ignored_count: summary.ignored_count,
+            failed_count: summary.failed_count,
+            no_card_count: summary.no_card_count,
+            transaction_count: summary.transaction_count,
+            sync_state: EmailSyncStateDto::from(state),
+        }
+    }
+}
+
+/// 解析できなかったメール DTO(本文は含めない)。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FailedEmailMessageDto {
+    pub id: i64,
+    pub gmail_message_id: String,
+    pub issuer: Option<CardIssuer>,
+    pub from_address: String,
+    pub subject: String,
+    pub received_at: String,
+    pub failure_reason: Option<String>,
+    pub created_at: String,
+}
+
+impl From<FailedEmailMessage> for FailedEmailMessageDto {
+    fn from(value: FailedEmailMessage) -> Self {
+        Self {
+            id: value.id,
+            gmail_message_id: value.gmail_message_id,
+            issuer: value.issuer,
+            from_address: value.from_address,
+            subject: value.subject,
+            received_at: format_datetime(value.received_at),
+            failure_reason: value.failure_reason,
+            created_at: format_datetime(value.created_at),
+        }
+    }
+}
+
+/// Google OAuth クライアント ID とシークレットを保存する。
+#[tauri::command]
+pub async fn save_gmail_credentials(
+    state: State<'_, AppState>,
+    client_id: String,
+    client_secret: Option<String>,
+) -> Result<GmailStatus, String> {
+    state
+        .gmail
+        .save_credentials(&state.pool, &client_id, client_secret.as_deref())
+        .await
+}
+
+/// Google OAuth (PKCE + ループバック) でブラウザ同意を行い Gmail に接続する。
+#[tauri::command]
+pub async fn connect_gmail(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GmailStatus, String> {
+    state.gmail.connect(&app, &state.pool).await
+}
+
+/// 現在の Gmail 接続状態を取得する。
+#[tauri::command]
+pub async fn get_gmail_status(state: State<'_, AppState>) -> Result<GmailStatus, String> {
+    state.gmail.status(&state.pool).await
+}
+
+/// Gmail メール取り込みの開始日を更新する。
+#[tauri::command]
+pub async fn update_gmail_sync_start_on(
+    state: State<'_, AppState>,
+    sync_start_on: String,
+) -> Result<EmailSyncStateDto, String> {
+    let parsed = parse_date_input(&sync_start_on).map_err(|err| err.user_message())?;
+    let updated = email_import::set_email_sync_start_on(&state.pool, parsed)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(EmailSyncStateDto::from(updated))
+}
+
+/// Gmail から利用通知メールを今すぐ取り込む。
+#[tauri::command]
+pub async fn sync_gmail_now(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<EmailSyncRunResultDto, String> {
+    let (summary, sync_state) = state.gmail.sync_now(&app, &state.pool).await?;
+    Ok(EmailSyncRunResultDto::from_parts(summary, sync_state))
+}
+
+/// 最後の Gmail 取り込み結果と同期設定を取得する。
+#[tauri::command]
+pub async fn get_gmail_sync_state(state: State<'_, AppState>) -> Result<EmailSyncStateDto, String> {
+    let sync_state = email_import::get_email_sync_state(&state.pool)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(EmailSyncStateDto::from(sync_state))
+}
+
+/// 解析できなかったメールの一覧を取得する(本文は含めない)。
+#[tauri::command]
+pub async fn list_failed_email_messages(
+    state: State<'_, AppState>,
+) -> Result<Vec<FailedEmailMessageDto>, String> {
+    let items = email_import::list_failed_email_messages(&state.pool)
+        .await
+        .map_err(|err| err.user_message())?;
+    Ok(items.into_iter().map(FailedEmailMessageDto::from).collect())
+}
+
+/// Gmail 連携を切断し、キーチェーンのトークン削除と Google 側への失効依頼を行う。
+#[tauri::command]
+pub async fn disconnect_gmail(state: State<'_, AppState>) -> Result<GmailStatus, String> {
+    state.gmail.disconnect(&state.pool).await
 }

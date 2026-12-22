@@ -13,10 +13,14 @@ import {
 } from "../utils/format";
 
 interface ReviewPageProps {
+  emailSyncedSeq: number;
   onNeedsReviewCountChange: (count: number) => void;
 }
 
-export function ReviewPage({ onNeedsReviewCountChange }: ReviewPageProps) {
+export function ReviewPage({
+  emailSyncedSeq,
+  onNeedsReviewCountChange,
+}: ReviewPageProps) {
   const [items, setItems] = useState<Expense[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -42,7 +46,7 @@ export function ReviewPage({ onNeedsReviewCountChange }: ReviewPageProps) {
 
   useEffect(() => {
     void loadData();
-  }, [loadData]);
+  }, [loadData, emailSyncedSeq]);
 
   const handleConfirm = async (id: number) => {
     setActionError(null);

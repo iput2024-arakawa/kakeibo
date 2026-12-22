@@ -10,6 +10,8 @@ pub mod card_csv;
 pub mod card_import;
 pub mod category;
 pub mod db;
+pub mod email_import;
+pub mod email_parse;
 pub mod error;
 pub mod expense;
 pub mod holiday;

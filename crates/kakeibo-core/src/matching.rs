@@ -34,6 +34,15 @@ pub struct RecordedCsvCandidate {
     pub shop_name_normalized: String,
 }
 
+/// CSV が先に取り込まれていた場合に、後から届いたメールと突き合わせる候補明細。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExistingCsvForEmail {
+    pub transaction_id: i64,
+    pub used_on: NaiveDate,
+    pub amount: i64,
+    pub shop_name_normalized: String,
+}
+
 /// 突き合わせ相手となる既存明細の種別。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchTargetKind {
@@ -262,6 +271,38 @@ pub fn match_already_recorded_indices(
     let mut indices: Vec<usize> = pairs.into_iter().map(|(csv_idx, _)| csv_idx).collect();
     indices.sort_unstable();
     indices
+}
+
+/// CSV が先に取り込まれていた場合に、後から届いたメールの 1 利用と対応する CSV 明細 ID を選ぶ。
+///
+/// 同じカード(呼び出し側で絞り込み済み)・許容日数以内・同じ金額を条件とし、
+/// 店名類似度(降順) → 日付差(昇順) → 明細 ID(昇順)で決定的に 1 件を返す。
+pub fn find_matching_csv_for_email(
+    usage_used_on: NaiveDate,
+    usage_amount: i64,
+    usage_shop_normalized: &str,
+    candidates: &[ExistingCsvForEmail],
+) -> Option<i64> {
+    candidates
+        .iter()
+        .filter_map(|cand| {
+            if cand.amount != usage_amount {
+                return None;
+            }
+            let date_diff_days = (usage_used_on - cand.used_on).num_days().abs();
+            if date_diff_days > MATCH_DATE_TOLERANCE_DAYS {
+                return None;
+            }
+            let similarity =
+                shop_name_similarity(usage_shop_normalized, &cand.shop_name_normalized);
+            Some((similarity, date_diff_days, cand.transaction_id))
+        })
+        .max_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| b.2.cmp(&a.2))
+        })
+        .map(|(_, _, tx_id)| tx_id)
 }
 
 /// カード明細 CSV と既存明細の突き合わせを実行する(DB 非依存)。

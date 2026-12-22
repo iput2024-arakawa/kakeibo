@@ -6,6 +6,7 @@ import {
   getAppInfo,
   type AppInfo,
   type CsvDetectedPayload,
+  type EmailSyncedPayload,
 } from "./api";
 import { CardsPage } from "./pages/CardsPage";
 import { HomePage } from "./pages/HomePage";
@@ -54,6 +55,7 @@ export function App() {
   const [detectedCsvBanner, setDetectedCsvBanner] =
     useState<CsvDetectedPayload | null>(null);
   const [csvDetectedSeq, setCsvDetectedSeq] = useState<number>(0);
+  const [emailSyncedSeq, setEmailSyncedSeq] = useState<number>(0);
 
   const refreshBadgeCounts = useCallback(() => {
     countPendingDeposits()
@@ -149,6 +151,37 @@ export function App() {
       }
     };
   }, []);
+
+  // Gmail からのメール取り込み完了イベントを受信して画面と件数バッジを更新する
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+
+    void listen<EmailSyncedPayload>("email-synced", () => {
+      if (disposed) {
+        return;
+      }
+      setEmailSyncedSeq((seq) => seq + 1);
+      refreshBadgeCounts();
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // イベントリスナー登録失敗時は無視(Tauri 外プレビュー時など)
+      });
+
+    return () => {
+      disposed = true;
+      if (unlisten) {
+        unlisten();
+      }
+    };
+  }, [refreshBadgeCounts]);
 
   const handleSelectPage = (page: PageId) => {
     setActivePage(page);
@@ -260,12 +293,16 @@ export function App() {
         {activePage === "transactions" && (
           <TransactionsPage
             csvDetectedSeq={csvDetectedSeq}
+            emailSyncedSeq={emailSyncedSeq}
             onNeedsReviewCountChange={setNeedsReviewCount}
             onNavigateReview={() => handleSelectPage("review")}
           />
         )}
         {activePage === "review" && (
-          <ReviewPage onNeedsReviewCountChange={setNeedsReviewCount} />
+          <ReviewPage
+            emailSyncedSeq={emailSyncedSeq}
+            onNeedsReviewCountChange={setNeedsReviewCount}
+          />
         )}
         {activePage === "incomes" && (
           <IncomesPage
@@ -274,7 +311,9 @@ export function App() {
           />
         )}
         {activePage === "cards" && <CardsPage />}
-        {activePage === "settings" && <SettingsPage />}
+        {activePage === "settings" && (
+          <SettingsPage emailSyncedSeq={emailSyncedSeq} />
+        )}
         {activePage !== "home" &&
           activePage !== "transactions" &&
           activePage !== "review" &&

@@ -40,6 +40,7 @@ import {
 
 interface TransactionsPageProps {
   csvDetectedSeq: number;
+  emailSyncedSeq: number;
   onNeedsReviewCountChange: (count: number) => void;
   onNavigateReview: () => void;
 }
@@ -100,6 +101,7 @@ function statusBadgeClass(status: TransactionStatus): string {
 
 export function TransactionsPage({
   csvDetectedSeq,
+  emailSyncedSeq,
   onNeedsReviewCountChange,
   onNavigateReview,
 }: TransactionsPageProps) {
@@ -222,7 +224,7 @@ export function TransactionsPage({
 
   useEffect(() => {
     void loadData();
-  }, [loadData, csvDetectedSeq]);
+  }, [loadData, csvDetectedSeq, emailSyncedSeq]);
 
   const handleSelectCardCsvFile = async () => {
     setCsvError(null);
@@ -1099,16 +1101,36 @@ export function TransactionsPage({
                       >
                         <td className="col-date">{item.usedOn}</td>
                         <td>
-                          <span
-                            className={
-                              item.status === "NEEDS_REVIEW" &&
-                              item.reviewReason === "CSV_ONLY"
-                                ? "badge badge-danger"
-                                : statusBadgeClass(item.status)
-                            }
-                          >
-                            {formatTransactionStatus(item.status)}
-                          </span>
+                          <div className="status-cell">
+                            <span
+                              className={
+                                item.status === "NEEDS_REVIEW" &&
+                                item.reviewReason === "CSV_ONLY"
+                                  ? "badge badge-danger"
+                                  : statusBadgeClass(item.status)
+                              }
+                            >
+                              {formatTransactionStatus(item.status)}
+                            </span>
+                            {(item.source === "EMAIL" ||
+                              item.emailMessageId !== null) && (
+                              <span
+                                className="email-source-badge"
+                                title={
+                                  item.source === "EMAIL"
+                                    ? "メール由来の明細"
+                                    : "利用通知メール照合済み"
+                                }
+                                aria-label={
+                                  item.source === "EMAIL"
+                                    ? "メール由来"
+                                    : "メール照合済み"
+                                }
+                              >
+                                ✉
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td>
                           <div className="shop-cell">

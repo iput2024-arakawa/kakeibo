@@ -3,23 +3,29 @@
 //! コマンドは薄く保ち、業務ロジックと DB 操作は `kakeibo-core` に委譲する。
 
 mod commands;
+mod gmail;
 mod watcher;
+
+use std::sync::Arc;
 
 use sqlx::SqlitePool;
 use tauri::Manager;
 
+use crate::gmail::{spawn_periodic_email_sync, GmailManager};
 use crate::watcher::FolderWatcherManager;
 
 /// アプリ全体で共有する状態。
 pub struct AppState {
     pub pool: SqlitePool,
     pub watcher: FolderWatcherManager,
+    pub gmail: Arc<GmailManager>,
 }
 
 /// Tauri アプリケーションを初期化して起動する。
 pub fn run() -> Result<(), tauri::Error> {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let db_path = data_dir.join("kakeibo.db");
@@ -40,7 +46,16 @@ pub fn run() -> Result<(), tauri::Error> {
                 }
             }
 
-            app.manage(AppState { pool, watcher });
+            let gmail = Arc::new(
+                GmailManager::new().map_err(|msg| -> Box<dyn std::error::Error> { msg.into() })?,
+            );
+            spawn_periodic_email_sync(app.handle().clone(), pool.clone(), Arc::clone(&gmail));
+
+            app.manage(AppState {
+                pool,
+                watcher,
+                gmail,
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -98,6 +113,14 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::cancel_card_csv_import,
             commands::get_watch_settings,
             commands::update_watch_settings,
+            commands::save_gmail_credentials,
+            commands::connect_gmail,
+            commands::get_gmail_status,
+            commands::update_gmail_sync_start_on,
+            commands::sync_gmail_now,
+            commands::get_gmail_sync_state,
+            commands::list_failed_email_messages,
+            commands::disconnect_gmail,
         ])
         .run(tauri::generate_context!())
 }

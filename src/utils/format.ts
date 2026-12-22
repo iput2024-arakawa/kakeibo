@@ -215,3 +215,12 @@ export function formatErrorMessage(error: unknown, fallback: string): string {
   }
   return fallback;
 }
+
+/** RFC3339 形式の日時文字列を `YYYY/MM/DD HH:MM` 形式で整形する。 */
+export function formatDateTimeJst(raw: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(raw);
+  if (match) {
+    return `${match[1]}/${match[2]}/${match[3]} ${match[4]}:${match[5]}`;
+  }
+  return raw;
+}

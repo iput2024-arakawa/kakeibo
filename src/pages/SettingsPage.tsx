@@ -1,15 +1,27 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
+  connectGmail,
   createCategory,
+  disconnectGmail,
+  getGmailStatus,
+  getGmailSyncState,
   getWatchSettings,
   listCategories,
+  listFailedEmailMessages,
   reorderCategories,
+  saveGmailCredentials,
   setCategoryActive,
+  syncGmailNow,
   updateCategory,
+  updateGmailSyncStartOn,
   updateWatchSettings,
   type Category,
   type CategoryKind,
+  type EmailSyncState,
+  type FailedEmailMessage,
+  type GmailConnectionState,
+  type GmailStatus,
   type WatchSettings,
 } from "../api";
 import {
@@ -17,14 +29,44 @@ import {
   ColorDot,
   ColorPickerField,
 } from "../components/ColorDot";
-import { formatErrorMessage } from "../utils/format";
+import {
+  formatCardIssuer,
+  formatDateTimeJst,
+  formatErrorMessage,
+} from "../utils/format";
+
+interface SettingsPageProps {
+  emailSyncedSeq: number;
+}
+
+function gmailStateLabel(state: GmailConnectionState): string {
+  switch (state) {
+    case "CONNECTED":
+      return "接続済み";
+    case "DISCONNECTED":
+      return "未接続";
+    case "UNCONFIGURED":
+      return "未設定";
+  }
+}
+
+function gmailStateBadgeClass(state: GmailConnectionState): string {
+  switch (state) {
+    case "CONNECTED":
+      return "badge badge-accent";
+    case "DISCONNECTED":
+      return "badge badge-warning";
+    case "UNCONFIGURED":
+      return "badge badge-muted";
+  }
+}
 
 const KIND_TABS: readonly { kind: CategoryKind; label: string }[] = [
   { kind: "EXPENSE", label: "支出カテゴリ" },
   { kind: "INCOME", label: "収入カテゴリ" },
 ];
 
-export function SettingsPage() {
+export function SettingsPage({ emailSyncedSeq }: SettingsPageProps) {
   const [activeKind, setActiveKind] = useState<CategoryKind>("EXPENSE");
   const [categories, setCategories] = useState<Category[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -56,6 +98,189 @@ export function SettingsPage() {
   const [watchSaving, setWatchSaving] = useState<boolean>(false);
   const [watchError, setWatchError] = useState<string | null>(null);
   const [watchNotice, setWatchNotice] = useState<string | null>(null);
+
+  // Gmail 連携
+  const [gmailStatus, setGmailStatus] = useState<GmailStatus | null>(null);
+  const [syncState, setSyncState] = useState<EmailSyncState | null>(null);
+  const [failedEmails, setFailedEmails] = useState<FailedEmailMessage[]>([]);
+  const [gmailLoading, setGmailLoading] = useState<boolean>(true);
+  const [clientIdInput, setClientIdInput] = useState<string>("");
+  const [clientSecretInput, setClientSecretInput] = useState<string>("");
+  const [syncStartInput, setSyncStartInput] = useState<string>("");
+  const [isSavingCredentials, setIsSavingCredentials] =
+    useState<boolean>(false);
+  const [isConnectingGmail, setIsConnectingGmail] = useState<boolean>(false);
+  const [isDisconnectingGmail, setIsDisconnectingGmail] =
+    useState<boolean>(false);
+  const [confirmDisconnect, setConfirmDisconnect] = useState<boolean>(false);
+  const [isSavingSyncStart, setIsSavingSyncStart] = useState<boolean>(false);
+  const [isSyncingGmail, setIsSyncingGmail] = useState<boolean>(false);
+  const [gmailError, setGmailError] = useState<string | null>(null);
+  const [gmailNotice, setGmailNotice] = useState<string | null>(null);
+
+  const loadGmailData = useCallback(async () => {
+    setGmailLoading(true);
+    setGmailError(null);
+    try {
+      const [status, state, failed] = await Promise.all([
+        getGmailStatus(),
+        getGmailSyncState(),
+        listFailedEmailMessages(),
+      ]);
+      setGmailStatus(status);
+      setClientIdInput(status.clientId ?? "");
+      setSyncState(state);
+      setSyncStartInput(state.syncStartOn);
+      setFailedEmails(failed);
+    } catch (error: unknown) {
+      setGmailError(
+        formatErrorMessage(error, "Gmail 連携情報の読み込みに失敗しました。"),
+      );
+    } finally {
+      setGmailLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadGmailData();
+  }, [loadGmailData, emailSyncedSeq]);
+
+  const handleSaveGmailCredentials = async (event: FormEvent) => {
+    event.preventDefault();
+    setGmailError(null);
+    setGmailNotice(null);
+
+    const trimmedId = clientIdInput.trim();
+    if (trimmedId.length === 0) {
+      setGmailError("クライアントIDを入力してください。");
+      return;
+    }
+
+    const trimmedSecret = clientSecretInput.trim();
+    if (trimmedSecret.length === 0 && !gmailStatus?.hasClientSecret) {
+      setGmailError("クライアントシークレットを入力してください。");
+      return;
+    }
+
+    setIsSavingCredentials(true);
+    try {
+      const updated = await saveGmailCredentials(
+        trimmedId,
+        trimmedSecret.length > 0 ? trimmedSecret : null,
+      );
+      setGmailStatus(updated);
+      setClientIdInput(updated.clientId ?? "");
+      // シークレットは保存後ただちに画面入力から消去する
+      setClientSecretInput("");
+      setConfirmDisconnect(false);
+      setGmailNotice(
+        "認証情報を保存しました(シークレットは macOS キーチェーンに安全に保存され、再表示されません)。",
+      );
+    } catch (error: unknown) {
+      setGmailError(
+        formatErrorMessage(error, "認証情報の保存に失敗しました。"),
+      );
+    } finally {
+      setIsSavingCredentials(false);
+    }
+  };
+
+  const handleConnectGmail = async () => {
+    setGmailError(null);
+    setGmailNotice(null);
+    setConfirmDisconnect(false);
+    setIsConnectingGmail(true);
+    try {
+      const updated = await connectGmail();
+      setGmailStatus(updated);
+      setGmailNotice("Google アカウント(Gmail 読み取り専用)に接続しました。");
+    } catch (error: unknown) {
+      setGmailError(
+        formatErrorMessage(error, "Google への接続に失敗しました。"),
+      );
+    } finally {
+      setIsConnectingGmail(false);
+    }
+  };
+
+  const handleDisconnectGmail = async () => {
+    setGmailError(null);
+    setGmailNotice(null);
+    setIsDisconnectingGmail(true);
+    try {
+      const updated = await disconnectGmail();
+      setGmailStatus(updated);
+      setConfirmDisconnect(false);
+      setGmailNotice(
+        "Google との連携を切断し、保存済みトークンを削除しました。",
+      );
+    } catch (error: unknown) {
+      setGmailError(
+        formatErrorMessage(error, "Google との切断に失敗しました。"),
+      );
+    } finally {
+      setIsDisconnectingGmail(false);
+    }
+  };
+
+  const handleSaveSyncStartOn = async (event: FormEvent) => {
+    event.preventDefault();
+    setGmailError(null);
+    setGmailNotice(null);
+    if (!syncStartInput.trim()) {
+      setGmailError("取り込み開始日を入力してください。");
+      return;
+    }
+
+    setIsSavingSyncStart(true);
+    try {
+      const updated = await updateGmailSyncStartOn(syncStartInput);
+      setSyncState(updated);
+      setSyncStartInput(updated.syncStartOn);
+      setGmailNotice("取り込み開始日を保存しました。");
+    } catch (error: unknown) {
+      setGmailError(
+        formatErrorMessage(error, "取り込み開始日の保存に失敗しました。"),
+      );
+    } finally {
+      setIsSavingSyncStart(false);
+    }
+  };
+
+  const handleSyncGmailNow = async () => {
+    setGmailError(null);
+    setGmailNotice(null);
+    setIsSyncingGmail(true);
+    try {
+      const result = await syncGmailNow();
+      setSyncState(result.syncState);
+      const [status, failed] = await Promise.all([
+        getGmailStatus(),
+        listFailedEmailMessages(),
+      ]);
+      setGmailStatus(status);
+      setFailedEmails(failed);
+      setGmailNotice(
+        `メールを取り込みました(取り込み ${result.importedCount}件・明細 ${result.transactionCount}件 / 無視 ${result.ignoredCount}件 / 失敗 ${result.failedCount}件)。`,
+      );
+    } catch (error: unknown) {
+      setGmailError(
+        formatErrorMessage(error, "メールの取り込みに失敗しました。"),
+      );
+      try {
+        const [status, state] = await Promise.all([
+          getGmailStatus(),
+          getGmailSyncState(),
+        ]);
+        setGmailStatus(status);
+        setSyncState(state);
+      } catch {
+        // 状態再取得失敗時はエラー表示のみ維持
+      }
+    } finally {
+      setIsSyncingGmail(false);
+    }
+  };
 
   const loadWatchSettings = useCallback(async () => {
     setWatchLoading(true);
@@ -272,6 +497,354 @@ export function SettingsPage() {
 
   return (
     <div className="page-stack">
+      <section className="panel" aria-label="Gmail 連携">
+        <div className="panel-header-row">
+          <div>
+            <h2 className="panel-title">Gmail 連携</h2>
+            <p className="muted-text section-subnote">
+              カード会社(楽天カード・Amazon Mastercard・JCB・ペイディ)の利用通知メールを読み取り、暫定の支出として自動で取り込みます。
+            </p>
+          </div>
+          {!gmailLoading && gmailStatus && (
+            <span className={gmailStateBadgeClass(gmailStatus.state)}>
+              {gmailStateLabel(gmailStatus.state)}
+            </span>
+          )}
+        </div>
+
+        <p className="info-banner">
+          このアプリはメールを読むだけで、送信・削除はできません。本文は保存しません。
+        </p>
+
+        <details
+          className="gmail-guide"
+          open={gmailStatus?.state === "UNCONFIGURED"}
+        >
+          <summary className="gmail-guide-summary">
+            初期設定の手順(Google Cloud Console)
+          </summary>
+          <ol className="gmail-guide-steps">
+            <li>Google Cloud Console でプロジェクトを作る</li>
+            <li>「API とサービス」から Gmail API を有効にする</li>
+            <li>
+              OAuth 同意画面を設定し、テストユーザーに自分の Gmail アドレスを追加する
+            </li>
+            <li>
+              「認証情報」で種類「デスクトップアプリ」の OAuth クライアントIDを作る
+            </li>
+            <li>
+              作成したクライアントIDとクライアントシークレットを下の欄に入力して保存し、「Google に接続」を押す
+            </li>
+          </ol>
+        </details>
+
+        {gmailLoading ? (
+          <p className="muted-text">読み込み中...</p>
+        ) : (
+          <div className="gmail-sections">
+            <form
+              className="embedded-form gmail-form"
+              onSubmit={handleSaveGmailCredentials}
+              noValidate
+            >
+              <h3 className="sub-title">OAuth クライアント情報</h3>
+              <div className="form-grid">
+                <div className="form-field form-field-full">
+                  <label className="field-label" htmlFor="gmail-client-id">
+                    クライアントID <span className="required-mark">*</span>
+                  </label>
+                  <input
+                    id="gmail-client-id"
+                    type="text"
+                    className="text-input"
+                    autoComplete="off"
+                    placeholder="xxxxxxxxxxxx-xxxxxxxxxxxxxxxx.apps.googleusercontent.com"
+                    value={clientIdInput}
+                    onChange={(e) => setClientIdInput(e.target.value)}
+                  />
+                </div>
+
+                <div className="form-field form-field-full">
+                  <label className="field-label" htmlFor="gmail-client-secret">
+                    クライアントシークレット{" "}
+                    {!gmailStatus?.hasClientSecret && (
+                      <span className="required-mark">*</span>
+                    )}
+                  </label>
+                  <input
+                    id="gmail-client-secret"
+                    type="password"
+                    className="text-input"
+                    autoComplete="off"
+                    placeholder={
+                      gmailStatus?.hasClientSecret
+                        ? "保存済み(変更する場合のみ入力)"
+                        : "GOCSPX-..."
+                    }
+                    value={clientSecretInput}
+                    onChange={(e) => setClientSecretInput(e.target.value)}
+                  />
+                  <span className="field-help">
+                    {gmailStatus?.hasClientSecret
+                      ? "シークレットは macOS キーチェーンに保存済みです(セキュリティのため再表示しません)。"
+                      : "シークレットは macOS キーチェーンに保存され、データベースやファイルには書き込みません。"}
+                  </span>
+                </div>
+              </div>
+
+              <div className="form-actions">
+                <button
+                  type="submit"
+                  className="button button-secondary"
+                  disabled={
+                    isSavingCredentials ||
+                    isConnectingGmail ||
+                    isDisconnectingGmail
+                  }
+                >
+                  {isSavingCredentials ? "保存中..." : "認証情報を保存"}
+                </button>
+                <button
+                  type="button"
+                  className="button button-primary"
+                  disabled={
+                    !gmailStatus ||
+                    gmailStatus.state === "UNCONFIGURED" ||
+                    isSavingCredentials ||
+                    isConnectingGmail ||
+                    isDisconnectingGmail
+                  }
+                  onClick={() => void handleConnectGmail()}
+                >
+                  {isConnectingGmail
+                    ? "ブラウザで同意待ち..."
+                    : gmailStatus?.state === "CONNECTED"
+                      ? "Google に再接続"
+                      : "Google に接続"}
+                </button>
+                {gmailStatus?.state === "CONNECTED" && (
+                  <button
+                    type="button"
+                    className="button button-danger-outline"
+                    disabled={
+                      isConnectingGmail ||
+                      isDisconnectingGmail ||
+                      isSyncingGmail
+                    }
+                    onClick={() =>
+                      setConfirmDisconnect((prev) => !prev)
+                    }
+                  >
+                    切断
+                  </button>
+                )}
+              </div>
+
+              {confirmDisconnect && (
+                <div
+                  className="inline-confirm gmail-confirm"
+                  role="alertdialog"
+                  aria-label="Gmail 連携の切断確認"
+                >
+                  <span className="inline-confirm-text">
+                    Google との連携を切断しますか？キーチェーンのトークンを削除し、Google 側にも失効を依頼します。
+                  </span>
+                  <div className="inline-confirm-actions">
+                    <button
+                      type="button"
+                      className="button button-small button-danger"
+                      disabled={isDisconnectingGmail}
+                      onClick={() => void handleDisconnectGmail()}
+                    >
+                      {isDisconnectingGmail ? "切断中..." : "切断する"}
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-small button-secondary"
+                      disabled={isDisconnectingGmail}
+                      onClick={() => setConfirmDisconnect(false)}
+                    >
+                      キャンセル
+                    </button>
+                  </div>
+                </div>
+              )}
+            </form>
+
+            {gmailError && (
+              <p className="error-text form-error" role="alert">
+                {gmailError}
+              </p>
+            )}
+            {gmailNotice && (
+              <p className="info-banner watch-notice" role="status">
+                {gmailNotice}
+              </p>
+            )}
+
+            <div className="gmail-sync-box">
+              <form
+                className="gmail-sync-start-row"
+                onSubmit={handleSaveSyncStartOn}
+                noValidate
+              >
+                <div className="form-field gmail-sync-date-field">
+                  <label className="field-label" htmlFor="gmail-sync-start">
+                    取り込み開始日
+                  </label>
+                  <input
+                    id="gmail-sync-start"
+                    type="date"
+                    className="text-input"
+                    value={syncStartInput}
+                    onChange={(e) => setSyncStartInput(e.target.value)}
+                  />
+                  <span className="field-help">
+                    既定は今日の30日前です。アプリ起動中(接続済み)は30分ごとに自動で取り込みます。
+                  </span>
+                </div>
+
+                <div className="row-actions">
+                  <button
+                    type="submit"
+                    className="button button-secondary"
+                    disabled={isSavingSyncStart || isSyncingGmail}
+                  >
+                    {isSavingSyncStart ? "保存中..." : "開始日を保存"}
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-primary"
+                    disabled={
+                      gmailStatus?.state !== "CONNECTED" ||
+                      isSyncingGmail ||
+                      gmailStatus.isSyncing
+                    }
+                    onClick={() => void handleSyncGmailNow()}
+                  >
+                    {isSyncingGmail || gmailStatus?.isSyncing
+                      ? "取り込み中..."
+                      : "今すぐ取り込む"}
+                  </button>
+                </div>
+              </form>
+
+              {syncState && (
+                <div className="gmail-last-sync">
+                  <div className="card-metrics-grid">
+                    <div className="card-metric">
+                      <span className="card-metric-label">
+                        最後の取り込み日時
+                      </span>
+                      <span className="card-metric-sub">
+                        {syncState.lastSyncedAt
+                          ? formatDateTimeJst(syncState.lastSyncedAt)
+                          : "まだ取り込んでいません"}
+                      </span>
+                    </div>
+                    <div className="card-metric">
+                      <span className="card-metric-label">
+                        取り込んだ件数
+                      </span>
+                      <span className="card-metric-value">
+                        {syncState.lastImportedCount} 通
+                      </span>
+                      <span className="card-metric-sub">
+                        明細 {syncState.lastTransactionCount} 件
+                      </span>
+                    </div>
+                    <div className="card-metric">
+                      <span className="card-metric-label">無視</span>
+                      <span className="card-metric-value">
+                        {syncState.lastIgnoredCount} 件
+                      </span>
+                    </div>
+                    <div className="card-metric">
+                      <span className="card-metric-label">失敗</span>
+                      <span className="card-metric-value">
+                        {syncState.lastFailedCount} 件
+                      </span>
+                      {syncState.lastNoCardCount > 0 && (
+                        <span className="card-metric-sub">
+                          カード未登録 {syncState.lastNoCardCount} 件
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {syncState.lastError && (
+                    <p className="error-text form-error" role="alert">
+                      前回のエラー: {syncState.lastError}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="gmail-failed-section">
+              <div className="panel-header-row">
+                <h3 className="sub-title">
+                  解析できなかったメール ({failedEmails.length}件)
+                </h3>
+              </div>
+              {failedEmails.length === 0 ? (
+                <p className="muted-text">
+                  解析できなかったメールはありません。
+                </p>
+              ) : (
+                <>
+                  <p className="muted-text section-note">
+                    本文は保存していません。実物のメール形式を確認してパーサーを調整する際の手がかりにしてください。
+                  </p>
+                  <div className="table-scroll">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>受信日時</th>
+                          <th>カード会社</th>
+                          <th>件名・送信元</th>
+                          <th>理由</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {failedEmails.map((item) => (
+                          <tr key={item.id}>
+                            <td className="col-date">
+                              {formatDateTimeJst(item.receivedAt)}
+                            </td>
+                            <td>
+                              {item.issuer ? (
+                                <span className="badge badge-neutral">
+                                  {formatCardIssuer(item.issuer)}
+                                </span>
+                              ) : (
+                                <span className="badge badge-muted">不明</span>
+                              )}
+                            </td>
+                            <td>
+                              <div className="shop-cell">
+                                <span className="shop-name">
+                                  {item.subject || "(件名なし)"}
+                                </span>
+                                <span className="shop-memo">
+                                  {item.fromAddress}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="muted-text">
+                              {item.failureReason ?? "解析できませんでした"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+
       <section className="panel" aria-label="CSVのフォルダ監視">
         <div className="panel-header-row">
           <div>

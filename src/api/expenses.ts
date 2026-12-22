@@ -33,6 +33,7 @@ export interface Expense {
   status: TransactionStatus;
   reviewReason: ReviewReason | null;
   cardCsvImportId: number | null;
+  emailMessageId: number | null;
   memo: string | null;
   createdAt: string;
   updatedAt: string;
